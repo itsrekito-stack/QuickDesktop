@@ -1,4 +1,4 @@
-# QuickDesktop 0.1.10
+# QuickDesktop 0.1.11
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
 
@@ -42,7 +42,7 @@ Groups are non-topmost tool windows placed next to Explorer in the z-order. Wind
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.10) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.11) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 

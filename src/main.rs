@@ -487,7 +487,7 @@ impl App {
                 return Some(0);
             }
             if msg == layer::BOX_EVENT || (msg == WM_TIMER && wp == layer::BOX_TIMER) {
-                self.layer.selection(hw, msg, wp);
+                self.layer.selection(hw, msg, wp, lp);
                 return Some(0);
             }
             if msg == WM_HOTKEY && wp == hotkey::GROUP {

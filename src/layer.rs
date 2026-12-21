@@ -36,10 +36,12 @@ unsafe extern "system" fn changed(
     _: u32,
 ) {
     if event == EVENT_SYSTEM_CAPTURESTART || event == EVENT_SYSTEM_CAPTUREEND {
-        if hw == list() || event == EVENT_SYSTEM_CAPTUREEND {
+        if hw == list() {
             let owner = OWNER.load(Ordering::Relaxed);
             if !owner.is_null() {
-                PostMessageW(owner, BOX_EVENT, event as _, 0);
+                let p = crate::cursor();
+                let coords = ((p.y as u16 as usize) << 16) | (p.x as u16 as usize);
+                PostMessageW(owner, BOX_EVENT, event as _, coords as isize);
             }
         }
         return;
@@ -149,9 +151,11 @@ unsafe fn icons(state: &State, links: &mut Vec<Link>) -> Vec<RECT> {
         if found.iter().filter(|(n, _)| n == name).count() == 1 {
             let path = &names[name];
             if state.groups.iter().any(|g| g.items.contains(path)) {
-                out.push(*r)
-            }
-            if crate::dropout::shortcut(path) {
+                // Explorer can extend the selection label below its accessible bounds.
+                let mut mask = *r;
+                mask.bottom += 18;
+                out.push(mask);
+            } else if crate::dropout::shortcut(path) {
                 links.push((path.clone(), *r));
             }
         }
@@ -343,10 +347,14 @@ impl Layer {
     pub fn is_backdrop(&self, hw: HWND) -> bool {
         !hw.is_null() && self.hw == hw
     }
-    pub unsafe fn selection(&self, owner: HWND, msg: u32, wp: usize) {
+    pub unsafe fn selection(&self, owner: HWND, msg: u32, wp: usize, lp: isize) {
         let now = crate::cursor();
         if msg == BOX_EVENT && wp == EVENT_SYSTEM_CAPTURESTART as usize {
-            BOX.with(|b| b.set(Some((now, now))));
+            let start = POINT {
+                x: lp as i16 as i32,
+                y: (lp >> 16) as i16 as i32,
+            };
+            BOX.with(|b| b.set(Some((start, start))));
             SetTimer(owner, BOX_TIMER, 16, None);
             return;
         }
