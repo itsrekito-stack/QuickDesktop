@@ -138,7 +138,7 @@ pub unsafe fn draw_icon(dc: HDC, path: &Path, x: i32, y: i32, size: i32) {
     DrawIconEx(dc, x, y, handle, size, size, 0, null_mut(), DI_NORMAL);
 }
 
-fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+pub(crate) fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
     RECT {
         left,
         top,
@@ -146,12 +146,12 @@ fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         bottom,
     }
 }
-unsafe fn fill(dc: HDC, r: RECT, color: u32) {
+pub(crate) unsafe fn fill(dc: HDC, r: RECT, color: u32) {
     let brush = CreateSolidBrush(color);
     FillRect(dc, &r, brush);
     DeleteObject(brush);
 }
-unsafe fn label(dc: HDC, s: &str, mut r: RECT, color: u32, align: u32) {
+pub(crate) unsafe fn label(dc: HDC, s: &str, mut r: RECT, color: u32, align: u32) {
     let text: Vec<u16> = s.encode_utf16().collect();
     SetTextColor(dc, color);
     DrawTextW(
@@ -162,7 +162,7 @@ unsafe fn label(dc: HDC, s: &str, mut r: RECT, color: u32, align: u32) {
         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align,
     );
 }
-unsafe fn font(size: i32, weight: i32) -> HFONT {
+pub(crate) unsafe fn font(size: i32, weight: i32) -> HFONT {
     CreateFontW(
         -size,
         0,

@@ -4,6 +4,7 @@ mod dropout;
 mod folder;
 mod layer;
 mod model;
+mod preview;
 mod rename;
 mod thumbs;
 mod tray;
@@ -62,6 +63,9 @@ struct Drag {
     moved: bool,
 }
 struct App {
+    preview: Option<preview::Preview>,
+    peek_at: Option<(usize, usize)>,
+    undo: folder::Undo,
     pending: Vec<(Vec<PathBuf>, i32, i32, u8)>,
     layer: layer::Layer,
     state: State,
@@ -176,6 +180,7 @@ impl App {
         desktop::attach(hw);
     }
     unsafe fn sync(&mut self) {
+        self.dismiss();
         for (v, g) in self.views.iter_mut().zip(&self.state.groups) {
             v.row = v.row.min(ui::max_scroll(g));
             v.sel.clear();
@@ -198,8 +203,14 @@ impl App {
             }
         }
     }
+    unsafe fn undo_move(&mut self) {
+        let errors = self.undo.apply(&mut self.state);
+        if !errors.is_empty() {
+            alert(&format!("Не удалось вернуть файлы\n{}", errors.join("\n")))
+        }
+    }
     unsafe fn drop_into_folder(&mut self, paths: &[PathBuf], dir: &std::path::Path) {
-        let errors = folder::transfer(&mut self.state, paths, dir);
+        let errors = folder::transfer(&mut self.state, paths, dir, &mut self.undo);
         self.sync();
         if !errors.is_empty() {
             alert(&format!(
@@ -225,6 +236,7 @@ impl App {
         self.sync();
     }
     unsafe fn menu(&mut self, i: Option<usize>) {
+        self.dismiss();
         let m = CreatePopupMenu();
         let entry = |menu: HMENU, id: usize, label: &str, checked: bool| {
             AppendMenuW(
@@ -267,6 +279,14 @@ impl App {
                 entry(icons, size, &format!("{size} пикс."), g.size == size as i32);
             }
             sep(m);
+        }
+        if self.undo.len() > 0 {
+            entry(
+                m,
+                17,
+                &format!("&Отменить перенос ({})", self.undo.len()),
+                false,
+            );
         }
         entry(m, 1, "&Создать группу…", false);
         let all = if i.is_some() {
@@ -312,6 +332,7 @@ impl App {
         let k = i.unwrap_or(0);
         match id {
             1 => return self.create(p),
+            17 => self.undo_move(),
             16 => {
                 let g = &mut self.state.groups[k];
                 g.vertical = !g.vertical;
@@ -379,6 +400,7 @@ impl App {
                 {
                     return;
                 }
+                self.undo.group_removed(k);
                 self.state.groups.remove(k);
                 DestroyWindow(self.views.remove(k).hw);
             }
@@ -388,8 +410,48 @@ impl App {
         self.sync();
     }
 
+    unsafe fn peek_target(&self, point: POINT) -> Option<(usize, usize)> {
+        let target = WindowFromPoint(point);
+        let i = self.views.iter().position(|v| v.hw == target)?;
+        let group = &self.state.groups[i];
+        let index = ui::hit(
+            group,
+            point.x - group.x,
+            point.y - group.y,
+            self.views[i].row,
+        )?;
+        Some((i, index))
+    }
+    unsafe fn dismiss(&mut self) {
+        KillTimer(self.owner, preview::TIMER);
+        self.peek_at = None;
+        self.preview = None;
+    }
     unsafe fn event(&mut self, hw: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         if hw == self.owner {
+            if msg == WM_TIMER && wp == preview::TIMER {
+                let p = cursor();
+                if self.peek_at.is_none() || self.peek_target(p) != self.peek_at {
+                    self.dismiss();
+                    return Some(0);
+                }
+                if self.preview.is_none() {
+                    KillTimer(hw, preview::TIMER);
+                    if let Some((i, n)) = self.peek_at {
+                        let path = &self.state.groups[i].items[n];
+                        if path.is_dir() {
+                            self.preview = preview::Preview::show(
+                                path,
+                                p,
+                                self.state.light,
+                                self.drag.is_some(),
+                            );
+                            SetTimer(hw, preview::TIMER, 150, None);
+                        }
+                    }
+                }
+                return Some(0);
+            }
             if msg == thumbs::READY {
                 thumbs::receive();
                 for v in &self.views {
@@ -454,6 +516,28 @@ impl App {
             return Some(0);
         }
         let i = self.views.iter().position(|v| v.hw == hw)?;
+        if msg == WM_MOUSEMOVE && self.drag.is_none_or(|d| d.kind == 4) {
+            let next = self.peek_target(cursor());
+            if next != self.peek_at {
+                self.dismiss();
+                self.peek_at = next;
+                if next.is_some() {
+                    SetTimer(self.owner, preview::TIMER, 550, None);
+                }
+            }
+        } else if matches!(
+            msg,
+            WM_LBUTTONDOWN
+                | WM_LBUTTONUP
+                | WM_RBUTTONUP
+                | WM_CANCELMODE
+                | WM_CAPTURECHANGED
+                | WM_KEYDOWN
+                | WM_MOUSEWHEEL
+                | WM_DROPFILES
+        ) {
+            self.dismiss();
+        }
         if self.drag.is_some_and(|d| d.source == hw && d.kind == 4)
             && matches!(
                 msg,
@@ -487,6 +571,16 @@ impl App {
                 }
             }
         }
+        if msg == WM_KEYDOWN
+            && wp == VK_Z as usize
+            && GetKeyState(VK_CONTROL as i32) < 0
+            && self.drag.is_none()
+            && self.undo.len() > 0
+        {
+            self.undo_move();
+            self.sync();
+            return Some(0);
+        }
         let v = &mut self.views[i];
         let g = &mut self.state.groups[i];
         let x = lp as i16 as i32;
@@ -497,7 +591,7 @@ impl App {
             WM_CLOSE => self.visible(false),
             WM_DROPFILES => {
                 let (files, inside, pt) = shell_drop(wp as HDROP);
-                if inside && files.iter().any(|p: &PathBuf| dropout::shortcut(p)) {
+                if inside && files.iter().any(|p| p.is_file()) {
                     if let Some(dir) = folder::folder(&self.state, i, v.row, pt.x, pt.y) {
                         self.drop_into_folder(&files, &dir);
                         return Some(0);
@@ -694,7 +788,7 @@ impl App {
                             y: g.y + y,
                         };
                         let target = WindowFromPoint(point);
-                        if paths.iter().any(|p| dropout::shortcut(p)) {
+                        if paths.iter().any(|p| p.is_file()) {
                             if let Some(to) = self.views.iter().position(|v| v.hw == target) {
                                 let mut client = point;
                                 if ScreenToClient(target, &mut client) != 0 {
@@ -847,6 +941,9 @@ fn main() {
             drag: None,
             ghost: None,
             pending: vec![],
+            preview: None,
+            peek_at: None,
+            undo: folder::Undo::default(),
             layer: layer::Layer::new(owner),
             restart: RegisterWindowMessageW(w!("TaskbarCreated")),
         };

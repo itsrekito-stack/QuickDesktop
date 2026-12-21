@@ -1,4 +1,4 @@
-# QuickDesktop 0.1.8
+# QuickDesktop 0.1.9
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
 
@@ -10,7 +10,11 @@ Right-click a group for the Russian management menu. Drag .lnk and .url shortcut
 
 ## Folder drops
 
-Dropping a shortcut (.lnk or .url) directly onto a real folder icon moves the shortcut file into that directory. The target application stays in place. Name conflicts are rejected. Drop on empty space to add a virtual reference instead. Group creation and rename dialogs follow the selected theme.
+Dropping ordinary files or shortcuts directly onto a real folder icon moves the files on disk. A shortcut moves without its target. Existing destination files are never overwritten. Directory moves are unsupported. Drop on empty space to add a virtual reference instead. Group creation and rename dialogs follow the selected theme.
+
+## Experimental controls
+
+Hover over a folder in QuickDesktop for 550 ms to preview up to five entries. This also works while dragging from a group. Right-click a group or the tray and use «Отменить перенос» to undo the last folder drop in this session. Ctrl+Z works while a group has focus. Undo checks file identity, size and modification time and refuses to overwrite an occupied location. It is not a backup.
 
 ## Controls
 
@@ -32,7 +36,7 @@ Groups are non-topmost tool windows placed next to Explorer in the z-order. Wind
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.8) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.9) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 
