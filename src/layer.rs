@@ -41,7 +41,7 @@ unsafe extern "system" fn changed(
         }
     }
 }
-unsafe fn list() -> HWND {
+pub unsafe fn list() -> HWND {
     let host = desktop::icon_host();
     if host.is_null() {
         return null_mut();
@@ -209,6 +209,9 @@ impl Layer {
         self.rects = icons(state);
         self.layout(state, hidden);
         self.lower()
+    }
+    pub fn is_backdrop(&self, hw: HWND) -> bool {
+        !hw.is_null() && self.hw == hw
     }
     pub unsafe fn lower(&self) {
         if !self.hw.is_null() {

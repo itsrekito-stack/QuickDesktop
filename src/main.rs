@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod desktop;
+mod dropout;
 mod layer;
 mod model;
 mod rename;
@@ -26,6 +27,7 @@ fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
 const CLASS: *const u16 = w!("QuickDesktop.Group");
+const CREATE_GROUP: u32 = WM_APP + 23;
 const TRAY: u32 = WM_APP + 1;
 struct View {
     hw: HWND,
@@ -41,6 +43,7 @@ struct Drag {
     moved: bool,
 }
 struct App {
+    pending: Vec<(Vec<PathBuf>, i32, i32, u8)>,
     layer: layer::Layer,
     state: State,
     views: Vec<View>,
@@ -130,7 +133,7 @@ impl App {
         fit(g);
         let hw = window();
         if hw.is_null() {
-            alert("Could not create group");
+            alert("Не удалось создать группу");
             PostQuitMessage(1);
             return;
         }
@@ -153,7 +156,7 @@ impl App {
         }
         self.layer.refresh(&self.state, self.hidden);
         if let Err(e) = self.state.save() {
-            alert(&format!("Layout could not be saved. {e}"))
+            alert(&format!("Не удалось сохранить расположение. {e}"))
         }
     }
     unsafe fn visible(&mut self, show: bool) {
@@ -167,46 +170,92 @@ impl App {
             }
         }
     }
+    unsafe fn create(&mut self, p: POINT) {
+        let Some(name) = rename::ask("Создать группу", "Новая группа")
+        else {
+            return;
+        };
+        self.state.groups.push(Group {
+            name,
+            x: p.x - 100,
+            y: p.y - 20,
+            ..Group::default()
+        });
+        self.spawn();
+        self.visible(true);
+        self.sync();
+    }
     unsafe fn menu(&mut self, i: Option<usize>) {
         let m = CreatePopupMenu();
-        let entry = |id: usize, label: &str, checked: bool| {
+        let entry = |menu: HMENU, id: usize, label: &str, checked: bool| {
             AppendMenuW(
-                m,
+                menu,
                 if checked { MF_CHECKED } else { MF_STRING },
                 id,
                 wide(label).as_ptr(),
             );
         };
+        let sep = |menu: HMENU| {
+            AppendMenuW(menu, MF_SEPARATOR, 0, null());
+        };
+        let sub = |menu: HMENU, label: &str| {
+            let child = CreatePopupMenu();
+            AppendMenuW(menu, MF_POPUP, child as usize, wide(label).as_ptr());
+            child
+        };
         if let Some(k) = i {
             let g = &self.state.groups[k];
-            entry(10, "Add file or shortcut…", false);
-            entry(11, "Rename…", false);
             if !self.views[k].sel.is_empty() {
-                entry(12, "Remove from &group", false);
+                entry(m, 12, "&Убрать из группы", false);
+                sep(m);
             }
-            entry(13, "Sort by name", false);
+            entry(m, 10, "Добавить файл или ярлык…", false);
+            entry(m, 11, "&Переименовать…", false);
+            entry(
+                m,
+                15,
+                if g.collapsed {
+                    "Развернуть группу"
+                } else {
+                    "Свернуть группу"
+                },
+                false,
+            );
+            entry(m, 13, "Сортировать по имени", false);
+            let icons = sub(m, "Размер значков");
             for size in [24, 32, 48, 64] {
-                entry(size, &format!("Icons  {size} px"), g.size == size as i32);
+                entry(icons, size, &format!("{size} пикс."), g.size == size as i32);
             }
-            entry(14, "Delete group…", false);
-            AppendMenuW(m, MF_SEPARATOR, 0, null());
+            sep(m);
         }
-        entry(1, "Create group…", false);
-        entry(2, "Collapse all", false);
-        entry(3, "Expand all", false);
+        entry(m, 1, "&Создать группу…", false);
+        let all = if i.is_some() {
+            sub(m, "Все группы")
+        } else {
+            m
+        };
+        entry(all, 2, "Свернуть все", false);
+        entry(all, 3, "Развернуть все", false);
         entry(
+            all,
             4,
             if self.hidden {
-                "Show groups"
+                "Показать группы"
             } else {
-                "Hide groups"
+                "Скрыть группы"
             },
             false,
         );
-        entry(5, "Lock layout", self.state.locked);
-        entry(6, "Light theme", self.state.light);
-        entry(7, "Restore groups", false);
-        entry(8, "Exit QuickDesktop", false);
+        entry(all, 7, "Вернуть группы на экран", false);
+        sep(all);
+        entry(all, 5, "Закрепить расположение", self.state.locked);
+        entry(all, 6, "Светлая тема", self.state.light);
+        sep(m);
+        if i.is_some() {
+            entry(m, 14, "Удалить группу…", false)
+        } else {
+            entry(m, 8, "Выйти из QuickDesktop", false)
+        }
         let p = cursor();
         SetForegroundWindow(self.owner);
         let id = TrackPopupMenu(
@@ -222,18 +271,11 @@ impl App {
         PostMessageW(self.owner, WM_NULL, 0, 0);
         let k = i.unwrap_or(0);
         match id {
-            1 => {
-                let Some(name) = rename::ask("New group") else {
-                    return;
-                };
-                self.state.groups.push(Group {
-                    name,
-                    x: p.x - 100,
-                    y: p.y - 20,
-                    ..Group::default()
-                });
-                self.spawn();
-                self.visible(true);
+            1 => return self.create(p),
+            15 => {
+                let g = &mut self.state.groups[k];
+                g.collapsed = !g.collapsed;
+                fit(g);
             }
             2 | 3 => {
                 for g in &mut self.state.groups {
@@ -260,7 +302,8 @@ impl App {
                 }
             }
             11 => {
-                if let Some(name) = rename::ask(&self.state.groups[k].name) {
+                if let Some(name) = rename::ask("Переименовать группу", &self.state.groups[k].name)
+                {
                     self.state.groups[k].name = name
                 }
             }
@@ -280,7 +323,7 @@ impl App {
             14 => {
                 if MessageBoxW(
                     self.owner,
-                    w!("Delete this group? Files will stay in place."),
+                    w!("Удалить группу? Файлы и ярлыки останутся на месте."),
                     w!("QuickDesktop"),
                     MB_YESNO | MB_DEFBUTTON2,
                 ) != IDYES
@@ -298,6 +341,22 @@ impl App {
 
     unsafe fn event(&mut self, hw: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         if hw == self.owner {
+            if msg == CREATE_GROUP {
+                self.create(cursor());
+                return Some(0);
+            }
+            if msg == WM_TIMER && wp == 75 {
+                KillTimer(hw, 75);
+                self.pending.retain_mut(|(paths, x, y, retries)| {
+                    *retries -= 1;
+                    !dropout::position(paths, *x, *y).unwrap_or(false) && *retries > 0
+                });
+                if !self.pending.is_empty() {
+                    SetTimer(hw, 75, 300, None);
+                }
+                self.layer.refresh(&self.state, self.hidden);
+                return Some(0);
+            }
             if msg == layer::REFRESH || msg == WM_SETTINGCHANGE {
                 SetTimer(hw, layer::TIMER, 150, None);
                 return Some(0);
@@ -384,7 +443,7 @@ impl App {
                     ) as usize
                         <= 32
                     {
-                        alert("Windows could not open this item.")
+                        alert("Windows не удалось открыть этот объект.")
                     }
                 }
             }
@@ -485,14 +544,45 @@ impl App {
                 ReleaseCapture();
                 if d.kind == 4 {
                     if d.moved {
-                        let paths = v.sel.iter().map(|n| g.items[*n].clone()).collect();
-                        let target = WindowFromPoint(POINT {
+                        let paths: Vec<PathBuf> =
+                            v.sel.iter().map(|n| g.items[*n].clone()).collect();
+                        let mut point = POINT {
                             x: g.x + x,
                             y: g.y + y,
-                        });
+                        };
+                        let target = WindowFromPoint(point);
                         if let Some(to) = self.views.iter().position(|v| v.hw == target) {
-                            self.state.add(to, paths);
-                            self.sync()
+                            if to != i {
+                                self.state.add(to, paths);
+                                self.sync()
+                            }
+                        } else {
+                            let list = layer::list();
+                            if !list.is_null() && (target == list || self.layer.is_backdrop(target))
+                            {
+                                ScreenToClient(list, &mut point);
+                                let mut done = Vec::new();
+                                let mut created = false;
+                                let mut error = None;
+                                for p in paths.iter().filter(|p| dropout::shortcut(p)) {
+                                    match dropout::reveal(p) {
+                                        Ok((dest, new)) => {
+                                            created |= new;
+                                            done.push(dest);
+                                            self.state.groups[i].items.retain(|a| a != p);
+                                        }
+                                        Err(e) => error = Some(e),
+                                    }
+                                }
+                                if !done.is_empty() {
+                                    self.sync();
+                                    self.pending.push((done, point.x, point.y, 6));
+                                    SetTimer(self.owner, 75, if created { 400 } else { 30 }, None);
+                                }
+                                if let Some(e) = error {
+                                    alert(&format!("Ярлык остался в группе. {e}"))
+                                }
+                            }
                         }
                     } else if wp & 8 == 0 {
                         v.sel = hit.into_iter().collect();
@@ -525,9 +615,21 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> isiz
 }
 fn main() {
     unsafe {
+        let create = std::env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "--create-group");
         if CreateMutexW(null(), 0, w!("Local\\QuickDesktop.1")).is_null()
             || GetLastError() == ERROR_ALREADY_EXISTS
         {
+            if create {
+                let owner = FindWindowW(CLASS, w!("QuickDesktop.Owner"));
+                if !owner.is_null() {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(owner, &mut pid);
+                    AllowSetForegroundWindow(pid);
+                    PostMessageW(owner, CREATE_GROUP, 0, 0);
+                }
+            }
             return;
         }
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
@@ -546,12 +648,14 @@ fn main() {
         if owner.is_null() {
             return;
         }
+        SetWindowTextW(owner, w!("QuickDesktop.Owner"));
         let mut app = App {
             owner,
             views: vec![],
             state: State::load(),
             hidden: false,
             drag: None,
+            pending: vec![],
             layer: layer::Layer::new(owner),
             restart: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
@@ -561,6 +665,9 @@ fn main() {
         app.layer.refresh(&app.state, false);
         tray::set(owner, true);
         APP.with(|a| *a.borrow_mut() = Some(app));
+        if create {
+            PostMessageW(owner, CREATE_GROUP, 0, 0);
+        }
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

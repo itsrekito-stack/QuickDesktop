@@ -1,6 +1,12 @@
-# QuickDesktop 0.1.2
+# QuickDesktop 0.1.3
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
+
+## Desktop menu and drag out
+
+Run .\DesktopMenu.ps1 from the extracted portable directory to register the current-user desktop command. On Windows 11 choose Show more options → Создать группу QuickDesktop. Run .\DesktopMenu.ps1 -Remove before uninstalling. QuickDesktop.exe --create-group works both at startup and when already running.
+
+Right-click a group for the Russian management menu. Drag .lnk and .url shortcuts onto the desktop to ungroup them. Desktop links are revealed in place and positioned through Explorer. Links from other directories are copied without overwriting existing files. Windows can snap or auto-arrange icons. Drops on other applications are ignored.
 
 ## Controls
 
@@ -12,13 +18,13 @@ A native desktop organizer for Windows x64. No installer, admin access, account 
 
 ## Limits
 
-A temporary wallpaper layer covers desktop icons under groups and the original .lnk and .url shortcuts assigned to groups. Remove from group, hide groups or exit to reveal them. Explorer still owns the items and can select them by keyboard. Matching relies on unique accessible names. Ambiguous names, custom shells and live wallpapers may give different results. Regular files stay visible. References do not track moved files. Dragging out to Explorer is unsupported.
+A temporary wallpaper layer covers desktop icons under groups and the original .lnk and .url shortcuts assigned to groups. Remove from group, hide groups or exit to reveal them. Explorer still owns the items and can select them by keyboard. Matching relies on unique accessible names. Ambiguous names, custom shells and live wallpapers may give different results. Regular files stay visible. References do not track moved files. Dragging into Explorer folder windows is unsupported.
 
 Groups are non-topmost tool windows placed next to Explorer in the z-order. Windows can reorder or minimize them. See [integration notes](desktop.md). No guarantee yet for Explorer restarts, changing DPI, multiple monitors, fullscreen games or virtual desktops. Layout uses desktop coordinates. This release has no automatic sorting, startup registration, profiles, portals or updates.
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.2) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.3) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 

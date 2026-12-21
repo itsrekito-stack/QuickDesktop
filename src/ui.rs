@@ -268,7 +268,7 @@ unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize
         if g.items.is_empty() {
             label(
                 dc,
-                "Drop files or shortcuts here",
+                "Перетащите сюда файлы или ярлыки",
                 rect(8, HEADER, w - 8, r.bottom),
                 muted,
                 DT_CENTER,

@@ -30,7 +30,7 @@ jobs:
       - name: Package
         run: |
           Copy-Item target/release/QuickDesktop.exe .
-          Compress-Archive -Path QuickDesktop.exe,README.md,LICENSE -DestinationPath QuickDesktop-portable-x64.zip
+          Compress-Archive -Path QuickDesktop.exe,README.md,LICENSE,desktop.md,DesktopMenu.ps1 -DestinationPath QuickDesktop-portable-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: QuickDesktop-windows-x64
@@ -70,4 +70,3 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" QuickDesktop.exe QuickDesktop-portable-x64.zip \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "QuickDesktop $GITHUB_REF_NAME"
-

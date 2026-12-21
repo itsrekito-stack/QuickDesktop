@@ -29,7 +29,7 @@ unsafe extern "system" fn dialog(h: HWND, msg: u32, wp: usize, lp: isize) -> isi
     1
 }
 
-pub unsafe fn ask(old: &str) -> Option<String> {
+pub unsafe fn ask(title: &str, old: &str) -> Option<String> {
     // Standard DLGTEMPLATE, followed by three DWORD-aligned DLGITEMTEMPLATEs.
     let style = WS_POPUP | WS_CAPTION | WS_SYSMENU | (DS_SETFONT | DS_CENTER) as u32;
     let mut t = vec![
@@ -45,7 +45,8 @@ pub unsafe fn ask(old: &str) -> Option<String> {
         0,
         0,
     ];
-    t.extend("Rename group\0".encode_utf16());
+    t.extend(title.encode_utf16());
+    t.push(0);
     t.push(10);
     t.extend("Segoe UI\0".encode_utf16());
     for (id, class, extra, x, y, width, label) in [
@@ -59,7 +60,7 @@ pub unsafe fn ask(old: &str) -> Option<String> {
             "",
         ),
         (IDOK, 0x80, BS_DEFPUSHBUTTON as u32, 86, 33, 50, "OK"),
-        (IDCANCEL, 0x80, 0, 142, 33, 50, "Cancel"),
+        (IDCANCEL, 0x80, 0, 142, 33, 50, "Отмена"),
     ] {
         if t.len() & 1 != 0 {
             t.push(0);
