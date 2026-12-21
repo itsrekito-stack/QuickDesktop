@@ -20,6 +20,8 @@ pub struct Group {
     pub w: i32,
     pub h: i32,
     pub collapsed: bool,
+    #[serde(default)]
+    pub vertical: bool,
     pub items: Vec<PathBuf>,
     pub size: i32,
 }
@@ -33,6 +35,7 @@ impl Default for Group {
             w: 400,
             h: 300,
             collapsed: false,
+            vertical: false,
             items: vec![],
             size: 32,
         }

@@ -39,6 +39,7 @@ struct View {
 #[derive(Clone, Copy)]
 struct Drag {
     source: HWND,
+    item: Option<usize>,
     start: POINT,
     kind: u8,
     rect: [i32; 4],
@@ -52,6 +53,7 @@ struct App {
     owner: HWND,
     hidden: bool,
     drag: Option<Drag>,
+    ghost: Option<ui::DragImage>,
     restart: u32,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
@@ -85,13 +87,13 @@ unsafe fn alert(s: &str) {
     );
 }
 unsafe fn place(hw: HWND, g: &Group) {
-    let h = if g.collapsed { ui::HEADER } else { g.h };
+    let (w, h) = g.visible_size();
     SetWindowPos(
         hw,
         null_mut(),
         g.x,
         g.y,
-        g.w,
+        w,
         h,
         SWP_NOZORDER | SWP_NOACTIVATE,
     );
@@ -109,11 +111,9 @@ unsafe fn fit(g: &mut Group) {
         let r = info.rcWork;
         g.w = g.w.clamp(210, (r.right - r.left).max(210));
         g.h = g.h.clamp(160, (r.bottom - r.top).max(160));
-        g.x = g.x.clamp(r.left, (r.right - g.w).max(r.left));
-        g.y = g.y.clamp(
-            r.top,
-            (r.bottom - if g.collapsed { ui::HEADER } else { g.h }).max(r.top),
-        );
+        g.x =
+            g.x.clamp(r.left, (r.right - g.visible_size().0).max(r.left));
+        g.y = g.y.clamp(r.top, (r.bottom - g.visible_size().1).max(r.top));
     }
 }
 unsafe fn pick(owner: HWND) -> Option<PathBuf> {
@@ -233,6 +233,7 @@ impl App {
                 },
                 false,
             );
+            entry(m, 16, "Заголовок слева", g.vertical);
             entry(m, 13, "Сортировать по имени", false);
             let icons = sub(m, "Размер значков");
             for size in [24, 32, 48, 64] {
@@ -284,6 +285,12 @@ impl App {
         let k = i.unwrap_or(0);
         match id {
             1 => return self.create(p),
+            16 => {
+                let g = &mut self.state.groups[k];
+                g.vertical = !g.vertical;
+                fit(g);
+                self.views[k].row = 0;
+            }
             15 => {
                 let g = &mut self.state.groups[k];
                 g.collapsed = !g.collapsed;
@@ -472,7 +479,7 @@ impl App {
                 }
             }
             WM_LBUTTONDOWN => {
-                let kind = if y < ui::HEADER {
+                let kind = if g.on_header(x, y) {
                     0
                 } else if !self.state.locked && (x >= g.w - 8 || y >= g.h - 8) {
                     (if x >= g.w - 8 { 1 } else { 0 }) | (if y >= g.h - 8 { 2 } else { 0 })
@@ -498,6 +505,7 @@ impl App {
                 };
                 self.drag = Some(Drag {
                     source: hw,
+                    item: hit,
                     start: POINT {
                         x: g.x + x,
                         y: g.y + y,
@@ -511,7 +519,18 @@ impl App {
                 desktop::maintain(hw);
                 self.layer.lower();
             }
-            WM_CAPTURECHANGED => {
+            WM_KEYDOWN if wp == VK_ESCAPE as usize && self.drag.is_some() => {
+                self.ghost = None;
+                self.drag = None;
+                v.hover = None;
+                ReleaseCapture();
+                InvalidateRect(hw, null(), 0);
+            }
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                if msg == WM_CANCELMODE && GetCapture() == hw {
+                    ReleaseCapture();
+                }
+                self.ghost = None;
                 self.drag = None;
                 v.hover = None;
                 InvalidateRect(hw, null(), 0);
@@ -529,6 +548,14 @@ impl App {
                         return Some(0);
                     }
                     if d.kind == 4 {
+                        if self.ghost.is_none() {
+                            if let Some(path) = d.item.and_then(|n| g.items.get(n)) {
+                                self.ghost = ui::DragImage::new(path, g.size.clamp(16, 96));
+                            }
+                        }
+                        if let Some(image) = &self.ghost {
+                            image.follow(g.x + x, g.y + y);
+                        }
                         let hover = hit.filter(|n| v.sel.len() == 1 && !v.sel.contains(n));
                         if v.hover != hover {
                             v.hover = hover;
@@ -565,7 +592,7 @@ impl App {
                         }
                         IDC_SIZEALL
                     }
-                } else if y < ui::HEADER {
+                } else if g.on_header(x, y) {
                     IDC_HAND
                 } else if !self.state.locked && x >= g.w - 8 && y >= g.h - 8 {
                     IDC_SIZENWSE
@@ -582,6 +609,7 @@ impl App {
                 if self.drag?.source != hw {
                     return None;
                 }
+                self.ghost = None;
                 let mut d = self.drag.take()?;
                 if !d.moved {
                     let dx = g.x + x - d.start.x;
@@ -738,6 +766,7 @@ fn main() {
             state: State::load(),
             hidden: false,
             drag: None,
+            ghost: None,
             pending: vec![],
             layer: layer::Layer::new(owner),
             restart: RegisterWindowMessageW(w!("TaskbarCreated")),

@@ -21,6 +21,29 @@ use windows_sys::{
 
 pub const HEADER: i32 = 40;
 const PAD: i32 = 8;
+impl Group {
+    pub fn offset(&self) -> (i32, i32) {
+        if self.vertical {
+            (HEADER, 0)
+        } else {
+            (0, HEADER)
+        }
+    }
+    pub fn visible_size(&self) -> (i32, i32) {
+        match (self.collapsed, self.vertical) {
+            (true, true) => (HEADER, self.h),
+            (true, false) => (self.w, HEADER),
+            _ => (self.w, self.h),
+        }
+    }
+    pub fn on_header(&self, x: i32, y: i32) -> bool {
+        if self.vertical {
+            x < HEADER
+        } else {
+            y < HEADER
+        }
+    }
+}
 struct Grid {
     cols: i32,
     width: i32,
@@ -31,7 +54,7 @@ struct Grid {
 impl Grid {
     fn new(g: &Group) -> Self {
         let size = g.size.clamp(16, 96);
-        let width = (g.w - 2 * PAD).max(1);
+        let width = (g.w - g.offset().0 - 2 * PAD).max(1);
         let cols = (width / (size + 52).max(84)).max(1);
         let height = size + 38;
         Self {
@@ -39,7 +62,7 @@ impl Grid {
             width: width / cols,
             height,
             size,
-            rows: ((g.h - HEADER - 2 * PAD) / height).max(1),
+            rows: ((g.h - g.offset().1 - 2 * PAD) / height).max(1),
         }
     }
 }
@@ -51,12 +74,12 @@ pub fn max_scroll(g: &Group) -> i32 {
 
 pub fn hit(g: &Group, x: i32, y: i32, scroll: i32) -> Option<usize> {
     let grid = Grid::new(g);
-    let x = x - PAD;
-    let y = y - HEADER - PAD;
+    let x = x - g.offset().0 - PAD;
+    let y = y - g.offset().1 - PAD;
     if g.collapsed
         || x < 0
         || y < 0
-        || y >= g.h - HEADER - 2 * PAD
+        || y >= g.h - g.offset().1 - 2 * PAD
         || x >= grid.width * grid.cols
         || y / grid.height >= grid.rows
     {
@@ -219,8 +242,12 @@ pub unsafe fn paint(
             .chunks_exact_mut(width as usize)
             .enumerate()
         {
-            let color = if y < HEADER as usize { bar } else { body };
-            for pixel in row {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let color = if g.on_header(x as i32, y as i32) {
+                    bar
+                } else {
+                    body
+                };
                 *pixel = tint(*pixel, color);
             }
         }
@@ -275,15 +302,35 @@ unsafe fn render(
     } else {
         (0xfcf7f3, 0xd5bfa9, 0x654932)
     };
-    let w = r.right;
+    let w = if g.vertical { r.bottom } else { r.right };
 
     SetBkMode(dc, TRANSPARENT as i32);
     let title = font(15, 600);
     let regular = font(14, 400);
     let prev = SelectObject(dc, title);
+    let saved = SaveDC(dc);
+    if g.vertical {
+        SetGraphicsMode(dc, GM_ADVANCED);
+        SetWorldTransform(
+            dc,
+            &XFORM {
+                eM11: 0.,
+                eM12: -1.,
+                eM21: 1.,
+                eM22: 0.,
+                eDx: 0.,
+                eDy: r.bottom as f32,
+            },
+        );
+    }
     label(
         dc,
-        if g.collapsed { "›" } else { "⌄" },
+        match (g.vertical, g.collapsed) {
+            (true, true) => "⌄",
+            (true, false) => "⌃",
+            (false, true) => "›",
+            (false, false) => "⌄",
+        },
         rect(7, -2, 33, HEADER - 2),
         muted,
         DT_CENTER,
@@ -297,6 +344,10 @@ unsafe fn render(
         muted,
         DT_RIGHT,
     );
+    RestoreDC(dc, saved);
+    SelectObject(dc, regular);
+    let w = r.right;
+    let (ox, oy) = g.offset();
     if !g.collapsed {
         let grid = Grid::new(g);
         let max = max_scroll(g);
@@ -305,7 +356,7 @@ unsafe fn render(
             label(
                 dc,
                 "Перетащите сюда файлы или ярлыки",
-                rect(8, HEADER, w - 8, r.bottom),
+                rect(ox + 8, oy, w - 8, r.bottom),
                 muted,
                 DT_CENTER,
             );
@@ -318,8 +369,8 @@ unsafe fn render(
             .take((grid.rows * grid.cols) as usize)
             .enumerate()
         {
-            let x = PAD + i as i32 % grid.cols * grid.width;
-            let y = HEADER + PAD + i as i32 / grid.cols * grid.height;
+            let x = ox + PAD + i as i32 % grid.cols * grid.width;
+            let y = oy + PAD + i as i32 / grid.cols * grid.height;
             if hover == Some(first + i) {
                 fill(
                     dc,
@@ -355,9 +406,9 @@ unsafe fn render(
             );
         }
         if max > 0 {
-            let track = r.bottom - HEADER - 16;
+            let track = r.bottom - oy - 16;
             let thumb = (track * grid.rows / (max + grid.rows)).max(12);
-            let y = HEADER + 8 + (track - thumb) * scroll / max;
+            let y = oy + 8 + (track - thumb) * scroll / max;
             fill(dc, rect(w - 6, y, w - 3, y + thumb), muted);
         }
     }
@@ -365,6 +416,109 @@ unsafe fn render(
     SelectObject(dc, prev);
     DeleteObject(title);
     DeleteObject(regular);
+}
+
+// One click-through surface per active drag. It never accepts a drop.
+pub struct DragImage {
+    hw: HWND,
+    size: i32,
+}
+impl Drop for DragImage {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.hw);
+        }
+    }
+}
+impl DragImage {
+    pub unsafe fn new(path: &Path, size: i32) -> Option<Self> {
+        let hw = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            std::ptr::null(),
+            WS_POPUP,
+            0,
+            0,
+            size,
+            size,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        if hw.is_null() {
+            return None;
+        }
+        let surface = Self { hw, size };
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size,
+            biHeight: -size,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..zeroed()
+        };
+        let mut bits = null_mut();
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if bitmap.is_null() {
+            DeleteDC(dc);
+            return None;
+        }
+        let old = SelectObject(dc, bitmap);
+        let len = (size * size) as usize;
+        let r = rect(0, 0, size, size);
+        fill(dc, r, 0);
+        draw_icon(dc, path, 0, 0, size);
+        GdiFlush();
+        let black = std::slice::from_raw_parts(bits.cast::<u32>(), len).to_vec();
+        fill(dc, r, 0xffffff);
+        draw_icon(dc, path, 0, 0, size);
+        GdiFlush();
+        for (light, dark) in std::slice::from_raw_parts_mut(bits.cast::<u32>(), len)
+            .iter_mut()
+            .zip(black)
+        {
+            let alpha = 255 - (*light & 255).saturating_sub(dark & 255);
+            *light = (alpha << 24) | (dark & 0xffffff);
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 212,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let ok = UpdateLayeredWindow(
+            hw,
+            null_mut(),
+            std::ptr::null(),
+            &SIZE { cx: size, cy: size },
+            dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        SelectObject(dc, old);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        (ok != 0).then_some(surface)
+    }
+    pub unsafe fn follow(&self, x: i32, y: i32) {
+        SetWindowPos(
+            self.hw,
+            HWND_TOP,
+            x - self.size / 2,
+            y - self.size / 2,
+            self.size,
+            self.size,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOSIZE,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -383,6 +537,21 @@ mod tests {
             let p = rounded(0xffffff, x, 3, 400, 300);
             assert_eq!(p & 255, p >> 24);
         }
+    }
+    #[test]
+    fn side_header_keeps_row_order() {
+        let mut g = Group {
+            vertical: true,
+            items: vec![PathBuf::new(); 5],
+            ..Group::default()
+        };
+        assert!(g.on_header(20, 120));
+        assert_eq!(hit(&g, 20, 120, 0), None);
+        assert_eq!(hit(&g, 80, 30, 0), Some(0));
+        assert_eq!(hit(&g, 190, 30, 0), Some(1));
+        g.collapsed = true;
+        assert_eq!(g.visible_size(), (HEADER, g.h));
+        assert_eq!(hit(&g, 80, 30, 0), None);
     }
     #[test]
     fn grid_hit_and_scroll() {
