@@ -145,10 +145,20 @@ unsafe fn font(size: i32, weight: i32) -> HFONT {
         DEFAULT_CHARSET as u32,
         0,
         0,
-        CLEARTYPE_QUALITY as u32,
+        ANTIALIASED_QUALITY as u32,
         0,
         w!("Segoe UI"),
     )
+}
+
+// Recover foreground coverage from two GDI passes. Only the backdrop
+// receives 20% opacity. UpdateLayeredWindow expects premultiplied BGRA.
+fn composite(black: u32, white: u32, bgr: u32) -> u32 {
+    let uncovered = (white & 255).saturating_sub(black & 255);
+    let background = (uncovered * 51 + 127) / 255;
+    let channel = |shift: u32| (((bgr >> shift) & 255) * background + 127) / 255;
+    ((255 - uncovered + background) << 24)
+        | ((black & 0xffffff) + (channel(0) << 16) + (channel(8) << 8) + channel(16))
 }
 
 pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &[usize]) {
@@ -157,29 +167,80 @@ pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &
     let mut r: RECT = zeroed();
     GetClientRect(hwnd, &mut r);
     let (width, height) = (r.right, r.bottom);
+    let mut info: BITMAPINFO = zeroed();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        ..zeroed()
+    };
     let dc = CreateCompatibleDC(target);
-    let bitmap = CreateCompatibleBitmap(target, width, height);
-    if !bitmap.is_null() && !dc.is_null() {
+    let mut bits = null_mut();
+    let bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+    if !bitmap.is_null() && !dc.is_null() && width > 0 && height > 0 {
         let old = SelectObject(dc, bitmap);
+        let len = width as usize * height as usize;
+        fill(dc, r, 0);
         render(dc, g, light, scroll, selected, r);
-        BitBlt(target, 0, 0, width, height, dc, 0, 0, SRCCOPY);
+        GdiFlush();
+        let black = std::slice::from_raw_parts(bits.cast::<u32>(), len).to_vec();
+        fill(dc, r, 0xffffff);
+        render(dc, g, light, scroll, selected, r);
+        GdiFlush();
+        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
+        let (body, bar) = if light {
+            (0xfcfaf8, 0xf5efe9)
+        } else {
+            (0x241e1a, 0x302923)
+        };
+        for (i, (dst, src)) in pixels.iter_mut().zip(black).enumerate() {
+            *dst = composite(
+                src,
+                *dst,
+                if i < (width * HEADER) as usize {
+                    bar
+                } else {
+                    body
+                },
+            );
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            std::ptr::null(),
+            &SIZE {
+                cx: width,
+                cy: height,
+            },
+            dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
         SelectObject(dc, old);
     }
     DeleteObject(bitmap);
     DeleteDC(dc);
     EndPaint(hwnd, &ps);
 }
-
 unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize], r: RECT) {
     // GDI colors are BGR.
-    let (body, bar, fg, muted, highlight, edge) = if light {
-        (0xfcfaf8, 0xf5efe9, 0x302318, 0x79624c, 0xffe6ce, 0xe4d9ce)
+    let (fg, muted, highlight, edge) = if light {
+        (0x302318, 0x79624c, 0xffe6ce, 0xe4d9ce)
     } else {
-        (0x241e1a, 0x302923, 0xfcf7f3, 0xd5bfa9, 0x654932, 0x493e35)
+        (0xfcf7f3, 0xd5bfa9, 0x654932, 0x493e35)
     };
     let w = r.right;
-    fill(dc, r, body);
-    fill(dc, rect(0, 0, w, HEADER), bar);
+
     SetBkMode(dc, TRANSPARENT as i32);
     let title = font(16, 600);
     let regular = font(13, 400);
@@ -269,6 +330,12 @@ unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn background_only_opacity() {
+        assert_eq!(composite(0, 0xffffff, 0x00ff), 0x33330000);
+        assert_eq!(composite(0, 0xffffff, 0xffffff), 0x33333333);
+        assert_eq!(composite(0xabcdef, 0xabcdef, 0), 0xffabcdef);
+    }
     #[test]
     fn grid_hit_and_scroll() {
         let mut g = Group {

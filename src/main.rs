@@ -50,7 +50,7 @@ struct App {
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 unsafe fn window() -> HWND {
     CreateWindowExW(
-        WS_EX_TOOLWINDOW,
+        WS_EX_TOOLWINDOW | WS_EX_LAYERED,
         CLASS,
         w!("QuickDesktop"),
         WS_POPUP,
@@ -139,6 +139,7 @@ impl App {
         });
         DragAcceptFiles(hw, 1);
         place(hw, g);
+        ui::paint(hw, g, self.state.light, 0, &[]);
         ShowWindow(hw, SW_SHOWNOACTIVATE);
         desktop::attach(hw);
     }
