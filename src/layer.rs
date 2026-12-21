@@ -1,5 +1,5 @@
 //! A wallpaper-only layer below groups. Explorer retains its files and layout.
-use crate::{desktop, model::State, ui::HEADER};
+use crate::{desktop, model::State};
 use std::{
     path::PathBuf,
     ptr::{null, null_mut},
@@ -328,7 +328,7 @@ impl Layer {
         if self.hw.is_null() {
             return;
         }
-        if hidden || state.groups.is_empty() {
+        if hidden || state.groups.is_empty() || self.rects.is_empty() {
             ShowWindow(self.hw, SW_HIDE);
             return;
         }
@@ -345,17 +345,6 @@ impl Layer {
                 r.top - y,
                 r.right - x,
                 r.bottom - y,
-            ));
-        }
-        for g in &state.groups {
-            let h = if g.collapsed { HEADER } else { g.h };
-            add(CreateRoundRectRgn(
-                g.x - x,
-                g.y - y,
-                g.x - x + g.w + 1,
-                g.y - y + h + 1,
-                18,
-                18,
             ));
         }
         SetWindowPos(

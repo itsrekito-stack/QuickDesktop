@@ -34,6 +34,7 @@ struct View {
     hw: HWND,
     row: i32,
     sel: Vec<usize>,
+    hover: Option<usize>,
 }
 #[derive(Clone, Copy)]
 struct Drag {
@@ -94,7 +95,7 @@ unsafe fn place(hw: HWND, g: &Group) {
         h,
         SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    SetWindowRgn(hw, CreateRoundRectRgn(0, 0, g.w + 1, h + 1, 18, 18), 1);
+
     InvalidateRect(hw, null(), 0);
 }
 unsafe fn fit(g: &mut Group) {
@@ -142,10 +143,19 @@ impl App {
             hw,
             row: 0,
             sel: vec![],
+            hover: None,
         });
+        // Suppress the Windows 11 active-window frame, including during drag.
+        let no_border = 0xfffffffeu32;
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hw,
+            windows_sys::Win32::Graphics::Dwm::DWMWA_BORDER_COLOR as _,
+            (&no_border as *const u32).cast(),
+            4,
+        );
         DragAcceptFiles(hw, 1);
         place(hw, g);
-        ui::paint(hw, g, self.state.light, 0, &[]);
+        ui::paint(hw, g, self.state.light, 0, &[], None);
         ShowWindow(hw, SW_SHOWNOACTIVATE);
         desktop::attach(hw);
     }
@@ -153,6 +163,7 @@ impl App {
         for (v, g) in self.views.iter_mut().zip(&self.state.groups) {
             v.row = v.row.min(ui::max_scroll(g));
             v.sel.clear();
+            v.hover = None;
             place(v.hw, g);
         }
         self.layer.refresh(&self.state, self.hidden);
@@ -365,6 +376,11 @@ impl App {
                 self.layer.refresh(&self.state, self.hidden);
                 return Some(0);
             }
+            if msg == WM_SETTINGCHANGE {
+                for v in &self.views {
+                    InvalidateRect(v.hw, null(), 0);
+                }
+            }
             if msg == layer::REFRESH || msg == WM_SETTINGCHANGE {
                 SetTimer(hw, layer::TIMER, 150, None);
                 return Some(0);
@@ -407,7 +423,7 @@ impl App {
         let y = (lp >> 16) as i16 as i32;
         let hit = ui::hit(g, x, y, v.row);
         match msg {
-            WM_PAINT => ui::paint(hw, g, self.state.light, v.row, &v.sel),
+            WM_PAINT => ui::paint(hw, g, self.state.light, v.row, &v.sel, v.hover),
             WM_CLOSE => self.visible(false),
             WM_DROPFILES => {
                 let h = wp as HDROP;
@@ -497,6 +513,8 @@ impl App {
             }
             WM_CAPTURECHANGED => {
                 self.drag = None;
+                v.hover = None;
+                InvalidateRect(hw, null(), 0);
             }
             WM_MOUSEMOVE => {
                 let icon = if let Some(d) = &mut self.drag {
@@ -511,6 +529,11 @@ impl App {
                         return Some(0);
                     }
                     if d.kind == 4 {
+                        let hover = hit.filter(|n| v.sel.len() == 1 && !v.sel.contains(n));
+                        if v.hover != hover {
+                            v.hover = hover;
+                            InvalidateRect(hw, null(), 0);
+                        }
                         IDC_HAND
                     } else {
                         if !self.state.locked {
@@ -526,8 +549,19 @@ impl App {
                                 g.h = (e + dy).clamp(160, 8192)
                             }
                             v.row = v.row.min(ui::max_scroll(g));
-                            place(hw, g);
-                            self.layer.layout(&self.state, self.hidden);
+                            if d.kind == 0 {
+                                SetWindowPos(
+                                    hw,
+                                    null_mut(),
+                                    g.x,
+                                    g.y,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            } else {
+                                place(hw, g);
+                            }
                         }
                         IDC_SIZEALL
                     }
@@ -548,8 +582,21 @@ impl App {
                 if self.drag?.source != hw {
                     return None;
                 }
-                let d = self.drag.take()?;
+                let mut d = self.drag.take()?;
+                if !d.moved {
+                    let dx = g.x + x - d.start.x;
+                    let dy = g.y + y - d.start.y;
+                    d.moved = dx.abs() >= GetSystemMetrics(SM_CXDRAG)
+                        || dy.abs() >= GetSystemMetrics(SM_CYDRAG);
+                    if d.moved && d.kind == 0 && !self.state.locked {
+                        g.x = d.rect[0] + dx;
+                        g.y = d.rect[1] + dy;
+                    }
+                }
                 ReleaseCapture();
+                if v.hover.take().is_some() {
+                    InvalidateRect(hw, null(), 0);
+                }
                 if d.kind == 4 {
                     if d.moved {
                         let paths: Vec<PathBuf> =
@@ -559,6 +606,19 @@ impl App {
                             y: g.y + y,
                         };
                         let target = WindowFromPoint(point);
+                        if target == hw {
+                            if let ([src], Some(dst)) = (v.sel.as_slice(), hit) {
+                                if *src != dst && *src < g.items.len() {
+                                    g.items.swap(*src, dst);
+                                    v.sel = vec![dst];
+                                    InvalidateRect(hw, null(), 0);
+                                    if let Err(e) = self.state.save() {
+                                        alert(&format!("Не удалось сохранить порядок. {e}"))
+                                    }
+                                }
+                            }
+                            return Some(0);
+                        }
                         if let Some(to) = self.views.iter().position(|v| v.hw == target) {
                             if to != i {
                                 self.state.add(to, paths);
@@ -618,8 +678,22 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> isiz
     if msg == WM_ERASEBKGND {
         return 1;
     }
-    APP.with(|a| a.try_borrow_mut().ok()?.as_mut()?.event(hw, msg, wp, lp))
-        .unwrap_or_else(|| DefWindowProcW(hw, msg, wp, lp))
+    APP.with(|a| {
+        let Ok(mut app) = a.try_borrow_mut() else {
+            if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEMOVE | WM_CLOSE)
+                && InSendMessage() != 0
+            {
+                PostMessageW(hw, msg, wp, lp);
+                return Some(0);
+            }
+            if msg == WM_CLOSE {
+                return Some(0);
+            }
+            return None;
+        };
+        app.as_mut()?.event(hw, msg, wp, lp)
+    })
+    .unwrap_or_else(|| DefWindowProcW(hw, msg, wp, lp))
 }
 fn main() {
     unsafe {

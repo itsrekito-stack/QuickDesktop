@@ -158,17 +158,33 @@ unsafe fn font(size: i32, weight: i32) -> HFONT {
     )
 }
 
-// Recover foreground coverage from two GDI passes. Only the backdrop
-// receives 20% opacity. UpdateLayeredWindow expects premultiplied BGRA.
-fn composite(black: u32, white: u32, bgr: u32) -> u32 {
-    let uncovered = (white & 255).saturating_sub(black & 255);
-    let background = (uncovered * 51 + 127) / 255;
-    let channel = |shift: u32| (((bgr >> shift) & 255) * background + 127) / 255;
-    ((255 - uncovered + background) << 24)
-        | ((black & 0xffffff) + (channel(0) << 16) + (channel(8) << 8) + channel(16))
+// Tint the wallpaper in the same surface as the icons. The desktop never
+// needs a second moving cutout. The body uses 20% tint and 80% wallpaper.
+fn tint(pixel: u32, bgr: u32) -> u32 {
+    let rgb = ((bgr & 255) << 16) | (bgr & 0xff00) | ((bgr >> 16) & 255);
+    let ch =
+        |shift: u32| ((((pixel >> shift) & 255) * 4 + ((rgb >> shift) & 255) + 2) / 5) << shift;
+    ch(0) | ch(8) | ch(16)
 }
-
-pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &[usize]) {
+fn rounded(pixel: u32, x: i32, y: i32, w: i32, h: i32) -> u32 {
+    let dx = x.min(w - 1 - x);
+    let dy = y.min(h - 1 - y);
+    if dx >= 9 || dy >= 9 {
+        return pixel | 0xff000000;
+    }
+    let distance = (((17 - 2 * dx).pow(2) + (17 - 2 * dy).pow(2)) as f32).sqrt();
+    let alpha = ((19.0 - distance) * 127.5).clamp(0.0, 255.0) as u32;
+    let ch = |shift: u32| ((((pixel >> shift) & 255) * alpha + 127) / 255) << shift;
+    (alpha << 24) | ch(0) | ch(8) | ch(16)
+}
+pub unsafe fn paint(
+    hwnd: HWND,
+    g: &Group,
+    light: bool,
+    scroll: i32,
+    selected: &[usize],
+    hover: Option<usize>,
+) {
     let mut ps: PAINTSTRUCT = zeroed();
     let target = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = zeroed();
@@ -189,29 +205,34 @@ pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &
     if !bitmap.is_null() && !dc.is_null() && width > 0 && height > 0 {
         let old = SelectObject(dc, bitmap);
         let len = width as usize * height as usize;
-        fill(dc, r, 0);
-        render(dc, g, light, scroll, selected, r);
+        FillRect(dc, &r, GetSysColorBrush(COLOR_DESKTOP));
+        SetViewportOrgEx(dc, -g.x, -g.y, null_mut());
+        PaintDesktop(dc);
+        SetViewportOrgEx(dc, 0, 0, null_mut());
         GdiFlush();
-        let black = std::slice::from_raw_parts(bits.cast::<u32>(), len).to_vec();
-        fill(dc, r, 0xffffff);
-        render(dc, g, light, scroll, selected, r);
-        GdiFlush();
-        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u32>(), len);
         let (body, bar) = if light {
             (0xfcfaf8, 0xf5efe9)
         } else {
             (0x342d26, 0x57483a)
         };
-        for (i, (dst, src)) in pixels.iter_mut().zip(black).enumerate() {
-            *dst = composite(
-                src,
-                *dst,
-                if i < (width * HEADER) as usize {
-                    bar
-                } else {
-                    body
-                },
-            );
+        for (y, row) in std::slice::from_raw_parts_mut(bits.cast::<u32>(), len)
+            .chunks_exact_mut(width as usize)
+            .enumerate()
+        {
+            let color = if y < HEADER as usize { bar } else { body };
+            for pixel in row {
+                *pixel = tint(*pixel, color);
+            }
+        }
+        render(dc, g, light, scroll, selected, hover, r);
+        GdiFlush();
+        for (y, row) in std::slice::from_raw_parts_mut(bits.cast::<u32>(), len)
+            .chunks_exact_mut(width as usize)
+            .enumerate()
+        {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                *pixel = rounded(*pixel, x as i32, y as i32, width, height);
+            }
         }
         let blend = BLENDFUNCTION {
             BlendOp: AC_SRC_OVER as u8,
@@ -239,7 +260,15 @@ pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &
     DeleteDC(dc);
     EndPaint(hwnd, &ps);
 }
-unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize], r: RECT) {
+unsafe fn render(
+    dc: HDC,
+    g: &Group,
+    light: bool,
+    scroll: i32,
+    selected: &[usize],
+    hover: Option<usize>,
+    r: RECT,
+) {
     // GDI colors are BGR.
     let (fg, muted, highlight) = if light {
         (0x302318, 0x79624c, 0xffe6ce)
@@ -291,7 +320,13 @@ unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize
         {
             let x = PAD + i as i32 % grid.cols * grid.width;
             let y = HEADER + PAD + i as i32 / grid.cols * grid.height;
-            if selected.contains(&(first + i)) {
+            if hover == Some(first + i) {
+                fill(
+                    dc,
+                    rect(x + 2, y + 2, x + grid.width - 2, y + grid.height - 2),
+                    if light { 0xffd5a5 } else { 0x975528 },
+                );
+            } else if selected.contains(&(first + i)) {
                 fill(
                     dc,
                     rect(x + 2, y + 2, x + grid.width - 2, y + grid.height - 2),
@@ -337,9 +372,17 @@ mod tests {
     use super::*;
     #[test]
     fn background_only_opacity() {
-        assert_eq!(composite(0, 0xffffff, 0x00ff), 0x33330000);
-        assert_eq!(composite(0, 0xffffff, 0xffffff), 0x33333333);
-        assert_eq!(composite(0xabcdef, 0xabcdef, 0), 0xffabcdef);
+        assert_eq!(tint(0, 0xff), 0x330000);
+        assert_eq!(tint(0xffffff, 0), 0xcccccc);
+    }
+    #[test]
+    fn edges_are_premultiplied() {
+        assert_eq!(rounded(0xffffff, 0, 0, 400, 300), 0);
+        assert_eq!(rounded(0x112233, 9, 0, 400, 300), 0xff112233);
+        for x in 0..10 {
+            let p = rounded(0xffffff, x, 3, 400, 300);
+            assert_eq!(p & 255, p >> 24);
+        }
     }
     #[test]
     fn grid_hit_and_scroll() {
