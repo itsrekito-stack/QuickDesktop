@@ -5,7 +5,7 @@ use windows_sys::{
     Win32::{Foundation::HWND, UI::WindowsAndMessaging::*},
 };
 
-unsafe fn icon_host() -> HWND {
+pub unsafe fn icon_host() -> HWND {
     unsafe {
         let shell = GetShellWindow();
         let none = null_mut();

@@ -193,7 +193,7 @@ pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &
         let (body, bar) = if light {
             (0xfcfaf8, 0xf5efe9)
         } else {
-            (0x241e1a, 0x302923)
+            (0x342d26, 0x57483a)
         };
         for (i, (dst, src)) in pixels.iter_mut().zip(black).enumerate() {
             *dst = composite(
@@ -234,25 +234,25 @@ pub unsafe fn paint(hwnd: HWND, g: &Group, light: bool, scroll: i32, selected: &
 }
 unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize], r: RECT) {
     // GDI colors are BGR.
-    let (fg, muted, highlight, edge) = if light {
-        (0x302318, 0x79624c, 0xffe6ce, 0xe4d9ce)
+    let (fg, muted, highlight) = if light {
+        (0x302318, 0x79624c, 0xffe6ce)
     } else {
-        (0xfcf7f3, 0xd5bfa9, 0x654932, 0x493e35)
+        (0xfcf7f3, 0xd5bfa9, 0x654932)
     };
     let w = r.right;
 
     SetBkMode(dc, TRANSPARENT as i32);
-    let title = font(16, 600);
-    let regular = font(13, 400);
+    let title = font(15, 600);
+    let regular = font(14, 400);
     let prev = SelectObject(dc, title);
     label(
         dc,
         if g.collapsed { "›" } else { "⌄" },
-        rect(4, -2, 32, HEADER - 2),
+        rect(7, -2, 33, HEADER - 2),
         muted,
         DT_CENTER,
     );
-    label(dc, &g.name, rect(34, 0, w - 55, HEADER), fg, DT_LEFT);
+    label(dc, &g.name, rect(36, 0, w - 55, HEADER), fg, DT_LEFT);
     SelectObject(dc, regular);
     label(
         dc,
@@ -319,9 +319,7 @@ unsafe fn render(dc: HDC, g: &Group, light: bool, scroll: i32, selected: &[usize
             fill(dc, rect(w - 6, y, w - 3, y + thumb), muted);
         }
     }
-    let brush = CreateSolidBrush(edge);
-    FrameRect(dc, &r, brush);
-    DeleteObject(brush);
+
     SelectObject(dc, prev);
     DeleteObject(title);
     DeleteObject(regular);

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 mod desktop;
+mod layer;
 mod model;
 mod rename;
 mod tray;
@@ -40,6 +41,7 @@ struct Drag {
     moved: bool,
 }
 struct App {
+    layer: layer::Layer,
     state: State,
     views: Vec<View>,
     owner: HWND,
@@ -149,16 +151,19 @@ impl App {
             v.sel.clear();
             place(v.hw, g);
         }
+        self.layer.refresh(&self.state, self.hidden);
         if let Err(e) = self.state.save() {
             alert(&format!("Layout could not be saved. {e}"))
         }
     }
     unsafe fn visible(&mut self, show: bool) {
         self.hidden = !show;
+        self.layer.layout(&self.state, self.hidden);
         for v in &self.views {
             ShowWindow(v.hw, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
             if show {
                 desktop::maintain(v.hw);
+                self.layer.lower();
             }
         }
     }
@@ -177,7 +182,7 @@ impl App {
             entry(10, "Add file or shortcut…", false);
             entry(11, "Rename…", false);
             if !self.views[k].sel.is_empty() {
-                entry(12, "Remove selection from group", false);
+                entry(12, "Remove from &group", false);
             }
             entry(13, "Sort by name", false);
             for size in [24, 32, 48, 64] {
@@ -292,7 +297,20 @@ impl App {
     }
 
     unsafe fn event(&mut self, hw: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
+        if hw == self.owner {
+            if msg == layer::REFRESH || msg == WM_SETTINGCHANGE {
+                SetTimer(hw, layer::TIMER, 150, None);
+                return Some(0);
+            }
+            if msg == WM_TIMER && wp == layer::TIMER {
+                KillTimer(hw, wp);
+                self.layer.refresh(&self.state, self.hidden);
+                return Some(0);
+            }
+        }
         if msg == self.restart && hw == self.owner {
+            self.layer.watch();
+            self.layer.refresh(&self.state, self.hidden);
             tray::set(hw, true);
             self.visible(!self.hidden);
             return Some(0);
@@ -408,6 +426,7 @@ impl App {
                 SetForegroundWindow(hw);
                 SetCapture(hw);
                 desktop::maintain(hw);
+                self.layer.lower();
             }
             WM_CAPTURECHANGED => {
                 self.drag = None;
@@ -441,6 +460,7 @@ impl App {
                             }
                             v.row = v.row.min(ui::max_scroll(g));
                             place(hw, g);
+                            self.layer.layout(&self.state, self.hidden);
                         }
                         IDC_SIZEALL
                     }
@@ -485,6 +505,7 @@ impl App {
                     fit(g);
                     self.sync();
                     desktop::maintain(hw);
+                    self.layer.lower();
                 }
             }
             _ => return None,
@@ -531,11 +552,13 @@ fn main() {
             state: State::load(),
             hidden: false,
             drag: None,
+            layer: layer::Layer::new(owner),
             restart: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
         for _ in 0..app.state.groups.len() {
             app.spawn()
         }
+        app.layer.refresh(&app.state, false);
         tray::set(owner, true);
         APP.with(|a| *a.borrow_mut() = Some(app));
         let mut msg: MSG = std::mem::zeroed();
