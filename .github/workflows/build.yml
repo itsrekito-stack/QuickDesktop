@@ -30,7 +30,7 @@ jobs:
       - name: Package
         run: |
           Copy-Item target/release/QuickDesktop.exe .
-          Compress-Archive -Path QuickDesktop.exe,README.md,LICENSE,desktop.md,DesktopMenu.ps1 -DestinationPath QuickDesktop-portable-x64.zip
+          Compress-Archive -Path QuickDesktop.exe,QuickDesktop.ico,README.md,LICENSE,desktop.md,DesktopMenu.ps1 -DestinationPath QuickDesktop-portable-x64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: QuickDesktop-windows-x64

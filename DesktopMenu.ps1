@@ -6,7 +6,9 @@ if($Remove){
  return
 }
 $path=(Resolve-Path -LiteralPath $Exe).Path
+$icon=Join-Path (Split-Path $path) "QuickDesktop.ico"
+if(!(Test-Path -LiteralPath $icon)){$icon=$path}
 New-Item -Path "$key\command" -Force|Out-Null
 Set-Item -LiteralPath $key -Value "Создать группу QuickDesktop"
-New-ItemProperty -LiteralPath $key -Name Icon -Value ('"'+$path+'",0') -PropertyType String -Force|Out-Null
+New-ItemProperty -LiteralPath $key -Name Icon -Value ('"'+$icon+'",0') -PropertyType String -Force|Out-Null
 Set-Item -LiteralPath "$key\command" -Value ('"'+$path+'" --create-group')
