@@ -80,6 +80,9 @@ impl Drop for Icon {
 thread_local! {static ICONS:RefCell<HashMap<PathBuf,Icon>>=RefCell::new(HashMap::new());}
 
 pub unsafe fn draw_icon(dc: HDC, path: &Path, x: i32, y: i32, size: i32) {
+    if !crate::dropout::shortcut(path) && crate::thumbs::draw(dc, path, x, y, size) {
+        return;
+    }
     let cached = ICONS.with(|c| c.borrow().get(path).map(|i| i.0));
     let icon = cached.unwrap_or_else(|| {
         let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();

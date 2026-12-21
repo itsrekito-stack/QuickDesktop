@@ -4,6 +4,7 @@ mod dropout;
 mod layer;
 mod model;
 mod rename;
+mod thumbs;
 mod tray;
 mod ui;
 use model::{Group, State};
@@ -341,6 +342,13 @@ impl App {
 
     unsafe fn event(&mut self, hw: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         if hw == self.owner {
+            if msg == thumbs::READY {
+                thumbs::receive();
+                for v in &self.views {
+                    InvalidateRect(v.hw, null(), 0);
+                }
+                return Some(0);
+            }
             if msg == CREATE_GROUP {
                 self.create(cursor());
                 return Some(0);
@@ -564,7 +572,7 @@ impl App {
                                 let mut done = Vec::new();
                                 let mut created = false;
                                 let mut error = None;
-                                for p in paths.iter().filter(|p| dropout::shortcut(p)) {
+                                for p in &paths {
                                     match dropout::reveal(p) {
                                         Ok((dest, new)) => {
                                             created |= new;
@@ -580,7 +588,7 @@ impl App {
                                     SetTimer(self.owner, 75, if created { 400 } else { 30 }, None);
                                 }
                                 if let Some(e) = error {
-                                    alert(&format!("Ярлык остался в группе. {e}"))
+                                    alert(&format!("Файл остался в группе. {e}"))
                                 }
                             }
                         }
@@ -649,6 +657,7 @@ fn main() {
             return;
         }
         SetWindowTextW(owner, w!("QuickDesktop.Owner"));
+        thumbs::init(owner);
         let mut app = App {
             owner,
             views: vec![],

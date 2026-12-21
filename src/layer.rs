@@ -56,6 +56,7 @@ type Link = (PathBuf, RECT);
 thread_local! {static LINKS:std::cell::RefCell<Vec<Link>>=const{std::cell::RefCell::new(Vec::new())};}
 unsafe fn icons(state: &State, links: &mut Vec<Link>) -> Vec<RECT> {
     let mut names = std::collections::HashMap::new();
+    let mut stems = std::collections::HashMap::new();
     for id in [CSIDL_DESKTOPDIRECTORY, CSIDL_COMMON_DESKTOPDIRECTORY] {
         let mut buf = [0; 260];
         if SHGetFolderPathW(null_mut(), id as _, null_mut(), 0, buf.as_mut_ptr()) != 0 {
@@ -69,14 +70,21 @@ unsafe fn icons(state: &State, links: &mut Vec<Link>) -> Vec<RECT> {
         };
         for entry in entries.flatten() {
             let p = entry.path();
-            if !crate::dropout::shortcut(&p) {
-                continue;
+            if let Some(name) = p.file_name() {
+                names.insert(name.to_string_lossy().to_lowercase(), p.clone());
             }
-            for s in [p.file_stem(), p.file_name()].into_iter().flatten() {
-                names
-                    .entry(s.to_string_lossy().to_lowercase())
-                    .or_insert_with(|| p.clone());
+            if let Some(stem) = p.file_stem() {
+                stems
+                    .entry(stem.to_string_lossy().to_lowercase())
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(p));
             }
+        }
+    }
+    // Prefer exact names, especially when an MP3 and MP4 share a stem.
+    for (name, path) in stems {
+        if let Some(path) = path {
+            names.entry(name).or_insert(path);
         }
     }
     let mut out = vec![];
@@ -126,7 +134,9 @@ unsafe fn icons(state: &State, links: &mut Vec<Link>) -> Vec<RECT> {
             if state.groups.iter().any(|g| g.items.contains(path)) {
                 out.push(*r)
             }
-            links.push((path.clone(), *r));
+            if crate::dropout::shortcut(path) {
+                links.push((path.clone(), *r));
+            }
         }
     }
     out

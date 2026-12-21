@@ -1,4 +1,4 @@
-# QuickDesktop 0.1.4
+# QuickDesktop 0.1.5
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
 
@@ -22,13 +22,13 @@ QuickDesktop draws shortcut icons without link arrows in groups. On the desktop 
 
 ## Limits
 
-A temporary wallpaper layer covers desktop icons under groups and the original .lnk and .url shortcuts assigned to groups. Remove from group, hide groups or exit to reveal them. Explorer still owns the items and can select them by keyboard. Matching relies on unique accessible names. Ambiguous names, custom shells and live wallpapers may give different results. Regular files stay visible. References do not track moved files. Dragging into Explorer folder windows is unsupported.
+A temporary wallpaper layer covers desktop icons under groups and original desktop files, folders and shortcuts assigned to groups. Remove from group, hide groups or exit to reveal them. Explorer still owns the items and can select them by keyboard. Matching relies on unique accessible names. Ambiguous names, custom shells and live wallpapers may give different results. Grouped desktop items can be dragged back without moving their files. Files outside desktop folders are never copied unless they are shortcuts. Shell thumbnails are loaded in the background with the original file icon as fallback. References do not track moved files. Dragging into Explorer folder windows is unsupported.
 
 Groups are non-topmost tool windows placed next to Explorer in the z-order. Windows can reorder or minimize them. See [integration notes](desktop.md). No guarantee yet for Explorer restarts, changing DPI, multiple monitors, fullscreen games or virtual desktops. Layout uses desktop coordinates. This release has no automatic sorting, startup registration, profiles, portals or updates.
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.4) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.5) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 

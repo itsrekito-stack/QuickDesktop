@@ -26,13 +26,16 @@ pub fn shortcut(p: &Path) -> bool {
 // Existing desktop links are only revealed. Never overwrite another shortcut.
 pub unsafe fn reveal(p: &Path) -> std::io::Result<(PathBuf, bool)> {
     let desktop = folder(CSIDL_DESKTOPDIRECTORY).ok_or(std::io::ErrorKind::NotFound)?;
-    if !shortcut(p) || !p.is_file() {
+    if !p.exists() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
     if p.parent() == Some(desktop.as_path())
         || p.parent() == folder(CSIDL_COMMON_DESKTOPDIRECTORY).as_deref()
     {
         return Ok((p.to_owned(), false));
+    }
+    if !shortcut(p) {
+        return Err(std::io::ErrorKind::Unsupported.into());
     }
     let dest = desktop.join(p.file_name().ok_or(std::io::ErrorKind::InvalidInput)?);
     if CopyFileW(crate::wide(p).as_ptr(), crate::wide(&dest).as_ptr(), 1) == 0 {
