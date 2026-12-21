@@ -25,19 +25,36 @@ use windows_sys::{
 static OWNER: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 pub const REFRESH: u32 = WM_APP + 9;
 pub const TIMER: usize = 74;
+pub const CLEAR_TIMER: usize = 80;
 unsafe extern "system" fn changed(
     _: HWINEVENTHOOK,
-    _: u32,
+    event: u32,
     hw: HWND,
     obj: i32,
     _: i32,
     _: u32,
     _: u32,
 ) {
+    if event == EVENT_SYSTEM_CAPTURESTART || event == EVENT_SYSTEM_CAPTUREEND {
+        if hw == list() || event == EVENT_SYSTEM_CAPTUREEND {
+            let owner = OWNER.load(Ordering::Relaxed);
+            if !owner.is_null() {
+                PostMessageW(owner, BOX_EVENT, event as _, 0);
+            }
+        }
+        return;
+    }
     if obj == OBJID_CLIENT && hw == list() {
         let owner = OWNER.load(Ordering::Relaxed);
         if !owner.is_null() {
-            PostMessageW(owner, REFRESH, 0, 0);
+            if matches!(
+                event,
+                EVENT_OBJECT_SELECTION | EVENT_OBJECT_SELECTIONADD | EVENT_OBJECT_SELECTIONWITHIN
+            ) {
+                SetTimer(owner, CLEAR_TIMER, 35, None);
+            } else {
+                PostMessageW(owner, REFRESH, 0, 0);
+            }
         }
     }
 }
@@ -195,7 +212,9 @@ unsafe fn corners(hw: HWND, links: Vec<Link>) {
         ShowWindow(hw, SW_HIDE);
         return;
     }
-    ShowWindow(hw, SW_SHOWNOACTIVATE);
+    if IsWindowVisible(hw) == 0 {
+        ShowWindow(hw, SW_SHOWNOACTIVATE);
+    }
     InvalidateRect(hw, null(), 0);
 }
 unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> isize {
@@ -207,7 +226,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> isiz
         let dc = BeginPaint(hw, &mut ps);
         FillRect(dc, &ps.rcPaint, GetSysColorBrush(COLOR_DESKTOP));
         PaintDesktop(dc);
-        if GetWindowLongW(hw, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0 {
+        if GetWindowLongPtrW(hw, GWLP_USERDATA) == 1 {
             let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
             let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let size = icon_size();
@@ -218,6 +237,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: usize, lp: isize) -> isiz
                 }
             });
         }
+        paint_box(dc);
         EndPaint(hw, &ps);
         return 0;
     }
@@ -241,7 +261,7 @@ impl Layer {
         };
         RegisterClassW(&class);
         let hw = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class.lpszClassName,
             null(),
             WS_POPUP,
@@ -268,6 +288,8 @@ impl Layer {
             class.hInstance,
             null_mut(),
         );
+        SetLayeredWindowAttributes(hw, 0, 255, LWA_ALPHA);
+        SetWindowLongPtrW(corners, GWLP_USERDATA, 1);
         SetLayeredWindowAttributes(corners, 0, 255, LWA_ALPHA);
         let mut layer = Self {
             corners,
@@ -289,6 +311,11 @@ impl Layer {
         }
         GetWindowThreadProcessId(hw, &mut pid);
         for event in [
+            EVENT_OBJECT_SELECTION,
+            EVENT_OBJECT_SELECTIONADD,
+            EVENT_OBJECT_SELECTIONWITHIN,
+            EVENT_SYSTEM_CAPTURESTART,
+            EVENT_SYSTEM_CAPTUREEND,
             EVENT_OBJECT_REORDER,
             EVENT_OBJECT_LOCATIONCHANGE,
             EVENT_OBJECT_NAMECHANGE,
@@ -315,6 +342,43 @@ impl Layer {
     }
     pub fn is_backdrop(&self, hw: HWND) -> bool {
         !hw.is_null() && self.hw == hw
+    }
+    pub unsafe fn selection(&self, owner: HWND, msg: u32, wp: usize) {
+        let now = crate::cursor();
+        if msg == BOX_EVENT && wp == EVENT_SYSTEM_CAPTURESTART as usize {
+            BOX.with(|b| b.set(Some((now, now))));
+            SetTimer(owner, BOX_TIMER, 16, None);
+            return;
+        }
+        let end = msg == BOX_EVENT
+            || windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) >= 0;
+        if end {
+            KillTimer(owner, BOX_TIMER);
+            if BOX.with(|b| b.get().is_some()) {
+                SetTimer(owner, CLEAR_TIMER, 35, None);
+            }
+        }
+        let redraw = BOX.with(|b| {
+            let Some((start, last)) = b.get() else {
+                return false;
+            };
+            if end {
+                b.set(None);
+                return true;
+            }
+            if last.x == now.x && last.y == now.y {
+                return false;
+            }
+            b.set(Some((start, now)));
+            true
+        });
+        if redraw {
+            for h in [self.hw, self.corners] {
+                if !h.is_null() && IsWindowVisible(h) != 0 {
+                    InvalidateRect(h, null(), 0);
+                }
+            }
+        }
     }
     pub unsafe fn lower(&self) {
         if !self.hw.is_null() {
@@ -347,6 +411,13 @@ impl Layer {
                 r.bottom - y,
             ));
         }
+        for g in &state.groups {
+            let (w, h) = g.visible_size();
+            let clip =
+                CreateRoundRectRgn(g.x - x, g.y - y, g.x - x + w + 1, g.y - y + h + 1, 18, 18);
+            CombineRgn(region, region, clip, RGN_DIFF);
+            DeleteObject(clip);
+        }
         SetWindowPos(
             self.hw,
             null_mut(),
@@ -367,4 +438,52 @@ impl Layer {
         }
         InvalidateRect(self.hw, null(), 0);
     }
+}
+pub const BOX_EVENT: u32 = WM_APP + 37;
+pub const BOX_TIMER: usize = 79;
+thread_local! {static BOX:std::cell::Cell<Option<(POINT,POINT)>>=const{std::cell::Cell::new(None)};}
+unsafe fn paint_box(dc: HDC) {
+    let Some((a, b)) = BOX.with(|v| v.get()) else {
+        return;
+    };
+    if (a.x - b.x).abs() < 3 || (a.y - b.y).abs() < 3 {
+        return;
+    }
+    let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    let r = RECT {
+        left: a.x.min(b.x) - x,
+        top: a.y.min(b.y) - y,
+        right: a.x.max(b.x) - x,
+        bottom: a.y.max(b.y) - y,
+    };
+    let color = GetSysColor(COLOR_HIGHLIGHT);
+    let pixel = CreateCompatibleBitmap(dc, 1, 1);
+    let mem = CreateCompatibleDC(dc);
+    let prev = SelectObject(mem, pixel);
+    // Explorer uses a slightly different fill and outline for the default blue selection.
+    let fill = if color == 0xd47800 { 0xe07000 } else { color };
+    SetPixel(mem, 0, 0, fill);
+    AlphaBlend(
+        dc,
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+        mem,
+        0,
+        0,
+        1,
+        1,
+        BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 64,
+            AlphaFormat: 0,
+        },
+    );
+    FrameRect(dc, &r, GetSysColorBrush(COLOR_HIGHLIGHT));
+    SelectObject(mem, prev);
+    DeleteDC(mem);
+    DeleteObject(pixel);
 }

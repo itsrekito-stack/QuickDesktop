@@ -218,7 +218,7 @@ pub unsafe fn ask(title: &str, old: &str, light: bool) -> Option<String> {
             64,
             67,
             22,
-            if title.starts_with("Создать") {
+            if !title.starts_with("Переименовать") {
                 "Создать"
             } else {
                 "Сохранить"

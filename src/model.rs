@@ -10,6 +10,8 @@ pub struct State {
     pub groups: Vec<Group>,
     pub light: bool,
     pub locked: bool,
+    #[serde(default = "enabled")]
+    pub magnets: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -42,12 +44,16 @@ impl Default for Group {
     }
 }
 
+fn enabled() -> bool {
+    true
+}
 impl Default for State {
     fn default() -> Self {
         Self {
             groups: vec![Group::default()],
             light: false,
             locked: false,
+            magnets: true,
         }
     }
 }

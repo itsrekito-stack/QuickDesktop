@@ -2,7 +2,9 @@
 mod desktop;
 mod dropout;
 mod folder;
+mod hotkey;
 mod layer;
+mod magnet;
 mod model;
 mod preview;
 mod rename;
@@ -221,16 +223,60 @@ impl App {
         }
     }
     unsafe fn create(&mut self, p: POINT) {
-        let Some(name) = rename::ask("Создать группу", "Новая группа", self.state.light)
-        else {
+        self.create_with(p, Vec::new())
+    }
+    unsafe fn group_selection(&mut self, k: usize) {
+        let g = &self.state.groups[k];
+        let mut selected = self.views[k].sel.clone();
+        selected.sort_unstable();
+        let paths = selected
+            .into_iter()
+            .filter_map(|n| g.items.get(n).cloned())
+            .collect::<Vec<_>>();
+        if paths.is_empty() {
+            return;
+        }
+        let (w, h) = g.visible_size();
+        let mut p = POINT {
+            x: g.x + w + 108,
+            y: g.y + 20,
+        };
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as _;
+        if GetMonitorInfoW(
+            MonitorFromWindow(self.views[k].hw, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        ) != 0
+            && p.x + 300 > info.rcWork.right
+        {
+            if g.x - 408 >= info.rcWork.left {
+                p.x = g.x - 308
+            } else {
+                p.x = g.x + 100;
+                p.y = g.y + h + 28
+            }
+        }
+        self.create_with(p, paths);
+    }
+    unsafe fn create_with(&mut self, p: POINT, paths: Vec<PathBuf>) {
+        self.dismiss();
+        let title = if paths.is_empty() {
+            "Создать группу".to_owned()
+        } else {
+            format!("Группа из выделенного ({})", paths.len())
+        };
+        let Some(name) = rename::ask(&title, "Новая группа", self.state.light) else {
             return;
         };
+        let index = self.state.groups.len();
         self.state.groups.push(Group {
             name,
             x: p.x - 100,
             y: p.y - 20,
             ..Group::default()
         });
+        self.state.add(index, paths);
+        let _ = dropout::deselect_grouped(&self.state);
         self.spawn();
         self.visible(true);
         self.sync();
@@ -257,6 +303,7 @@ impl App {
         if let Some(k) = i {
             let g = &self.state.groups[k];
             if !self.views[k].sel.is_empty() {
+                entry(m, 19, "В новую группу…\tCtrl+G", false);
                 entry(m, 12, "&Убрать из группы", false);
                 sep(m);
             }
@@ -308,6 +355,7 @@ impl App {
         );
         entry(all, 7, "Вернуть группы на экран", false);
         sep(all);
+        entry(all, 18, "Привязка к краям", self.state.magnets);
         entry(all, 5, "Закрепить расположение", self.state.locked);
         entry(all, 6, "Светлая тема", self.state.light);
         sep(m);
@@ -333,6 +381,8 @@ impl App {
         match id {
             1 => return self.create(p),
             17 => self.undo_move(),
+            18 => self.state.magnets = !self.state.magnets,
+            19 => return self.group_selection(k),
             16 => {
                 let g = &mut self.state.groups[k];
                 g.vertical = !g.vertical;
@@ -429,6 +479,35 @@ impl App {
     }
     unsafe fn event(&mut self, hw: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
         if hw == self.owner {
+            if msg == WM_TIMER && wp == layer::CLEAR_TIMER {
+                KillTimer(hw, wp);
+                if !self.hidden && self.drag.is_none() && GetAsyncKeyState(VK_LBUTTON as i32) >= 0 {
+                    let _ = dropout::deselect_grouped(&self.state);
+                }
+                return Some(0);
+            }
+            if msg == layer::BOX_EVENT || (msg == WM_TIMER && wp == layer::BOX_TIMER) {
+                self.layer.selection(hw, msg, wp);
+                return Some(0);
+            }
+            if msg == WM_HOTKEY && wp == hotkey::GROUP {
+                if hotkey::desktop_active() && self.drag.is_none() {
+                    match dropout::selected() {
+                        Ok(mut paths) => {
+                            if !self.hidden {
+                                paths.retain(|p| {
+                                    !self.state.groups.iter().any(|g| g.items.contains(p))
+                                });
+                            }
+                            if !paths.is_empty() {
+                                self.create_with(cursor(), paths)
+                            }
+                        }
+                        Err(_) => alert("Не удалось прочитать выделение рабочего стола."),
+                    }
+                }
+                return Some(0);
+            }
             if msg == WM_TIMER && wp == preview::TIMER {
                 let p = cursor();
                 if self.peek_at.is_none() || self.peek_target(p) != self.peek_at {
@@ -581,6 +660,35 @@ impl App {
             self.sync();
             return Some(0);
         }
+        if msg == WM_KEYDOWN
+            && wp == VK_G as usize
+            && GetKeyState(VK_CONTROL as i32) < 0
+            && lp & (1 << 30) == 0
+            && self.drag.is_none()
+        {
+            self.group_selection(i);
+            return Some(0);
+        }
+        let snapped = if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONUP) {
+            self.drag
+                .filter(|d| d.kind == 0 && d.source == hw && !self.state.locked)
+                .map(|d| {
+                    let g = &self.state.groups[i];
+                    let p = POINT {
+                        x: g.x + lp as i16 as i32,
+                        y: g.y + (lp >> 16) as i16 as i32,
+                    };
+                    magnet::position(
+                        &self.state,
+                        i,
+                        d.rect[0] + p.x - d.start.x,
+                        d.rect[1] + p.y - d.start.y,
+                        p,
+                    )
+                })
+        } else {
+            None
+        };
         let v = &mut self.views[i];
         let g = &mut self.state.groups[i];
         let x = lp as i16 as i32;
@@ -720,8 +828,7 @@ impl App {
                         if !self.state.locked {
                             let [a, b, c, e] = d.rect;
                             if d.kind == 0 {
-                                g.x = a + dx;
-                                g.y = b + dy;
+                                (g.x, g.y) = snapped.unwrap_or((a + dx, b + dy));
                             }
                             if d.kind & 1 != 0 {
                                 g.w = (c + dx).clamp(210, 8192)
@@ -771,8 +878,7 @@ impl App {
                     d.moved = dx.abs() >= GetSystemMetrics(SM_CXDRAG)
                         || dy.abs() >= GetSystemMetrics(SM_CYDRAG);
                     if d.moved && d.kind == 0 && !self.state.locked {
-                        g.x = d.rect[0] + dx;
-                        g.y = d.rect[1] + dy;
+                        (g.x, g.y) = snapped.unwrap_or((d.rect[0] + dx, d.rect[1] + dy));
                     }
                 }
                 ReleaseCapture();
@@ -951,6 +1057,7 @@ fn main() {
             app.spawn()
         }
         app.layer.refresh(&app.state, false);
+        let foreground = hotkey::listen(owner);
         tray::set(owner, true);
         APP.with(|a| *a.borrow_mut() = Some(app));
         if create {
@@ -961,6 +1068,7 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        hotkey::stop(foreground);
         tray::set(owner, false);
         CoUninitialize();
     }

@@ -60,6 +60,49 @@ unsafe fn view() -> windows::core::Result<IFolderView> {
     browser.QueryActiveShellView()?.cast()
 }
 
+pub unsafe fn selected() -> windows::core::Result<Vec<PathBuf>> {
+    let selection: IShellItemArray = view()?.Items(SVGIO_SELECTION)?;
+    let mut paths = Vec::new();
+    for i in 0..selection.GetCount()? {
+        let item = selection.GetItemAt(i)?;
+        if let Ok(name) = item.GetDisplayName(SIGDN_FILESYSPATH) {
+            let path = PathBuf::from(OsString::from_wide(name.as_wide()));
+            CoTaskMemFree(Some(name.0.cast()));
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+/// Explorer keeps virtual group members in its ListView. Deselect only those
+/// entries after the shell finishes a selection gesture.
+pub unsafe fn deselect_grouped(state: &crate::model::State) -> windows::core::Result<()> {
+    let targets: std::collections::HashSet<_> = selected()?
+        .into_iter()
+        .filter(|p| state.groups.iter().any(|g| g.items.contains(p)))
+        .collect();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let view = view()?;
+    for i in 0..view.ItemCount(SVGIO_ALLVIEW)? {
+        let Ok(item) = view.Item(i) else { continue };
+        if item.is_null() {
+            continue;
+        }
+        let mut buf = [0; 260];
+        let remove = SHGetPathFromIDListW(item, &mut buf).as_bool()
+            && targets.contains(&PathBuf::from(OsString::from_wide(
+                &buf[..buf.iter().position(|v| *v == 0).unwrap_or(260)],
+            )));
+        CoTaskMemFree(Some(item.cast()));
+        if remove {
+            view.SelectItem(i, SVSI_DESELECT.0 as _)?;
+        }
+    }
+    Ok(())
+}
+
 pub unsafe fn position(paths: &[PathBuf], x: i32, y: i32) -> windows::core::Result<bool> {
     let mut placed = 0;
     let view = view()?;

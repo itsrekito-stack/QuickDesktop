@@ -1,4 +1,4 @@
-# QuickDesktop 0.1.9
+# QuickDesktop 0.1.10
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
 
@@ -15,6 +15,12 @@ Dropping ordinary files or shortcuts directly onto a real folder icon moves the 
 ## Experimental controls
 
 Hover over a folder in QuickDesktop for 550 ms to preview up to five entries. This also works while dragging from a group. Right-click a group or the tray and use «Отменить перенос» to undo the last folder drop in this session. Ctrl+Z works while a group has focus. Undo checks file identity, size and modification time and refuses to overwrite an occupied location. It is not a backup.
+
+## Grouping and alignment
+
+Select desktop files or Ctrl-click items within a group, then press Ctrl+G to name a new group. No files are moved. Desktop registration follows foreground changes. A shortcut already reserved by another program may be unavailable. The group context menu also offers «В новую группу…».
+
+Drag near another group or a screen edge to snap within 12 pixels. Neighboring groups keep an 8 pixel gap. Hold Shift to bypass, or toggle «Привязка к краям» in the tray. After a desktop marquee selection, the app requests deselection of grouped originals from Explorer.
 
 ## Controls
 
@@ -36,7 +42,7 @@ Groups are non-topmost tool windows placed next to Explorer in the z-order. Wind
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.9) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.10) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 
