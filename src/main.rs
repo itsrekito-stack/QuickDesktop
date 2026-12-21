@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 mod desktop;
 mod dropout;
+mod folder;
 mod layer;
 mod model;
 mod rename;
@@ -30,6 +31,21 @@ fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
 const CLASS: *const u16 = w!("QuickDesktop.Group");
 const CREATE_GROUP: u32 = WM_APP + 23;
 const TRAY: u32 = WM_APP + 1;
+unsafe fn shell_drop(h: HDROP) -> (Vec<PathBuf>, bool, POINT) {
+    let mut files: Vec<PathBuf> = Vec::new();
+
+    for j in 0..DragQueryFileW(h, u32::MAX, null_mut(), 0) {
+        let mut b = vec![0; DragQueryFileW(h, j, null_mut(), 0) as usize + 1];
+        let n = DragQueryFileW(h, j, b.as_mut_ptr(), b.len() as _) as usize;
+        if n > 0 {
+            files.push(OsString::from_wide(&b[..n]).into())
+        }
+    }
+    let mut pt = POINT { x: 0, y: 0 };
+    let inside = DragQueryPoint(h, &mut pt) != 0;
+    DragFinish(h);
+    (files, inside, pt)
+}
 struct View {
     hw: HWND,
     row: i32,
@@ -182,8 +198,19 @@ impl App {
             }
         }
     }
+    unsafe fn drop_into_folder(&mut self, paths: &[PathBuf], dir: &std::path::Path) {
+        let errors = folder::transfer(&mut self.state, paths, dir);
+        self.sync();
+        if !errors.is_empty() {
+            alert(&format!(
+                "Не удалось переместить в «{}»\n{}",
+                dir.display(),
+                errors.join("\n")
+            ))
+        }
+    }
     unsafe fn create(&mut self, p: POINT) {
-        let Some(name) = rename::ask("Создать группу", "Новая группа")
+        let Some(name) = rename::ask("Создать группу", "Новая группа", self.state.light)
         else {
             return;
         };
@@ -321,8 +348,11 @@ impl App {
                 }
             }
             11 => {
-                if let Some(name) = rename::ask("Переименовать группу", &self.state.groups[k].name)
-                {
+                if let Some(name) = rename::ask(
+                    "Переименовать группу",
+                    &self.state.groups[k].name,
+                    self.state.light,
+                ) {
                     self.state.groups[k].name = name
                 }
             }
@@ -424,6 +454,39 @@ impl App {
             return Some(0);
         }
         let i = self.views.iter().position(|v| v.hw == hw)?;
+        if self.drag.is_some_and(|d| d.source == hw && d.kind == 4)
+            && matches!(
+                msg,
+                WM_MOUSEMOVE | WM_LBUTTONUP | WM_CAPTURECHANGED | WM_CANCELMODE | WM_KEYDOWN
+            )
+        {
+            let src = &self.state.groups[i];
+            let pt = POINT {
+                x: src.x + lp as i16 as i32,
+                y: src.y + (lp >> 16) as i16 as i32,
+            };
+            let target = if msg == WM_MOUSEMOVE {
+                WindowFromPoint(pt)
+            } else {
+                null_mut()
+            };
+            for (k, view) in self.views.iter_mut().enumerate() {
+                if k == i {
+                    continue;
+                }
+                let group = &self.state.groups[k];
+                let hover = if target == view.hw {
+                    ui::hit(group, pt.x - group.x, pt.y - group.y, view.row)
+                        .filter(|n| group.items[*n].is_dir())
+                } else {
+                    None
+                };
+                if view.hover != hover {
+                    view.hover = hover;
+                    InvalidateRect(view.hw, null(), 0);
+                }
+            }
+        }
         let v = &mut self.views[i];
         let g = &mut self.state.groups[i];
         let x = lp as i16 as i32;
@@ -433,16 +496,13 @@ impl App {
             WM_PAINT => ui::paint(hw, g, self.state.light, v.row, &v.sel, v.hover),
             WM_CLOSE => self.visible(false),
             WM_DROPFILES => {
-                let h = wp as HDROP;
-                let mut files = vec![];
-                for j in 0..DragQueryFileW(h, u32::MAX, null_mut(), 0) {
-                    let mut b = vec![0; DragQueryFileW(h, j, null_mut(), 0) as usize + 1];
-                    let n = DragQueryFileW(h, j, b.as_mut_ptr(), b.len() as _) as usize;
-                    if n > 0 {
-                        files.push(OsString::from_wide(&b[..n]).into())
+                let (files, inside, pt) = shell_drop(wp as HDROP);
+                if inside && files.iter().any(|p: &PathBuf| dropout::shortcut(p)) {
+                    if let Some(dir) = folder::folder(&self.state, i, v.row, pt.x, pt.y) {
+                        self.drop_into_folder(&files, &dir);
+                        return Some(0);
                     }
                 }
-                DragFinish(h);
                 self.state.add(i, files);
                 self.sync();
             }
@@ -634,7 +694,26 @@ impl App {
                             y: g.y + y,
                         };
                         let target = WindowFromPoint(point);
+                        if paths.iter().any(|p| dropout::shortcut(p)) {
+                            if let Some(to) = self.views.iter().position(|v| v.hw == target) {
+                                let mut client = point;
+                                if ScreenToClient(target, &mut client) != 0 {
+                                    if let Some(dir) = folder::folder(
+                                        &self.state,
+                                        to,
+                                        self.views[to].row,
+                                        client.x,
+                                        client.y,
+                                    ) {
+                                        self.drop_into_folder(&paths, &dir);
+                                        return Some(0);
+                                    }
+                                }
+                            }
+                        }
                         if target == hw {
+                            let v = &mut self.views[i];
+                            let g = &mut self.state.groups[i];
                             if let ([src], Some(dst)) = (v.sel.as_slice(), hit) {
                                 if *src != dst && *src < g.items.len() {
                                     g.items.swap(*src, dst);
@@ -787,5 +866,39 @@ fn main() {
         }
         tray::set(owner, false);
         CoUninitialize();
+    }
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut std::ffi::c_void;
+    }
+    #[test]
+    fn shell_shortcut_drop_uses_client_coordinates() {
+        let mut path = wide(r"C:\Desktop\Мой ярлык.lnk");
+        path.push(0);
+        let header = [20u32, 145, 73, 0, 1];
+        unsafe {
+            let block = GlobalAlloc(0, 20 + path.len() * 2);
+            assert!(!block.is_null());
+            std::ptr::copy_nonoverlapping(header.as_ptr(), block.cast(), 5);
+            std::ptr::copy_nonoverlapping(
+                path.as_ptr(),
+                block.cast::<u8>().add(20).cast(),
+                path.len(),
+            );
+            let (files, inside, pt) = shell_drop(block);
+            assert!(inside);
+            assert_eq!((pt.x, pt.y), (145, 73));
+            assert_eq!(files, [PathBuf::from(r"C:\Desktop\Мой ярлык.lnk")]);
+            let g = Group {
+                items: vec!["one".into(), "folder".into()],
+                ..Group::default()
+            };
+            assert_eq!(ui::hit(&g, pt.x, pt.y, 0), Some(1));
+        }
     }
 }
