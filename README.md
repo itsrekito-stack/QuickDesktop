@@ -1,4 +1,4 @@
-# QuickDesktop 0.1.3
+# QuickDesktop 0.1.4
 
 A native desktop organizer for Windows x64. No installer, admin access, account or telemetry. Group backgrounds and headers are 80% transparent. Run QuickDesktop.exe and look for the first group on your desktop. The app is unsigned.
 
@@ -16,6 +16,10 @@ Right-click a group for the Russian management menu. Drag .lnk and .url shortcut
 - Click the tray icon for group creation, collapse/expand all, visibility, Restore groups and Exit. If Win+D minimizes groups, use Restore groups.
 - Remove from group and Delete group affect references only. To uninstall, exit and delete the executable. Settings and backup live in %LOCALAPPDATA%\QuickDesktop. Remove that folder separately to reset.
 
+## Shortcut icons
+
+QuickDesktop draws shortcut icons without link arrows in groups. On the desktop a click-through layer repaints the shortcut corner using the original icon while the application runs. Exiting restores the default Windows display. Tested at 32 px with a solid background. Different DPI, live wallpapers or custom icon sizes may affect alignment.
+
 ## Limits
 
 A temporary wallpaper layer covers desktop icons under groups and the original .lnk and .url shortcuts assigned to groups. Remove from group, hide groups or exit to reveal them. Explorer still owns the items and can select them by keyboard. Matching relies on unique accessible names. Ambiguous names, custom shells and live wallpapers may give different results. Regular files stay visible. References do not track moved files. Dragging into Explorer folder windows is unsupported.
@@ -24,7 +28,7 @@ Groups are non-topmost tool windows placed next to Explorer in the z-order. Wind
 
 ## Build
 
-On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.3) trigger the x64 MSVC build, dependency audit and release.
+On Windows with stable Rust, run cargo test --locked and cargo build --release --locked. Output is target/release/QuickDesktop.exe. Tags matching the package version (v0.1.4) trigger the x64 MSVC build, dependency audit and release.
 
 ## Design notes
 

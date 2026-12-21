@@ -13,7 +13,7 @@ use windows_sys::{
         Foundation::*,
         Graphics::Gdi::*,
         UI::{
-            Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON},
+            Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_SYSICONINDEX},
             WindowsAndMessaging::*,
         },
     },
@@ -79,18 +79,22 @@ impl Drop for Icon {
 }
 thread_local! {static ICONS:RefCell<HashMap<PathBuf,Icon>>=RefCell::new(HashMap::new());}
 
-unsafe fn draw_icon(dc: HDC, path: &Path, x: i32, y: i32, size: i32) {
+pub unsafe fn draw_icon(dc: HDC, path: &Path, x: i32, y: i32, size: i32) {
     let cached = ICONS.with(|c| c.borrow().get(path).map(|i| i.0));
     let icon = cached.unwrap_or_else(|| {
         let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let mut info: SHFILEINFOW = zeroed();
-        SHGetFileInfoW(
+        let images = SHGetFileInfoW(
             name.as_ptr(),
             0,
             &mut info,
             size_of::<SHFILEINFOW>() as u32,
-            SHGFI_ICON,
+            SHGFI_SYSICONINDEX,
         );
+        if images != 0 {
+            info.hIcon =
+                windows_sys::Win32::UI::Controls::ImageList_GetIcon(images as _, info.iIcon, 0);
+        }
         ICONS.with(|c| {
             let mut cache = c.borrow_mut();
             if cache.len() >= 512 {
